@@ -77,7 +77,7 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			for _, stmt := range strings.Split(string(data), ";") {
+			for stmt := range strings.SplitSeq(string(data), ";") {
 				if strings.TrimSpace(stripComments(stmt)) == "" {
 					continue
 				}

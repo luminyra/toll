@@ -27,8 +27,7 @@ func Example() {
 	}
 	for i, estimate := range []toll.Amount{150 * toll.Cent, 100 * toll.Cent} {
 		hold, err := tracker.Reserve(ctx, fmt.Sprintf("req-%d", i), budgets, estimate)
-		var exceeded *budget.Exceeded
-		if errors.As(err, &exceeded) {
+		if exceeded, ok := errors.AsType[*budget.Exceeded](err); ok {
 			fmt.Printf("429: %s used %s of its %s limit\n", exceeded.Subject, exceeded.Used, exceeded.Limit.Window)
 			continue
 		}

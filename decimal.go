@@ -68,7 +68,7 @@ exponent:
 	keep := len(digits) + shift
 	var u uint64
 	exact = true
-	for j := 0; j < keep; j++ {
+	for j := range keep {
 		d := uint64(0)
 		if j < len(digits) {
 			d = uint64(digits[j] - '0')

@@ -372,8 +372,7 @@ func RunTrackers(t *testing.T, s budget.Store) {
 			cost := toll.Amount(w%4+1) * toll.Dollar / 10
 			for i := range 40 {
 				h, err := tr.Reserve(ctx, fmt.Sprintf("%s-%d-%d", subject, w, i), budgets, cost)
-				var ex *budget.Exceeded
-				if errors.As(err, &ex) {
+				if ex, ok := errors.AsType[*budget.Exceeded](err); ok {
 					if ex.Subject != subject || ex.Used+cost <= limit && cost > 0 {
 						t.Errorf("refusal %+v", ex)
 					}
