@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format
+is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `Amount` (nano-dollars), `Rate` (micro-dollars per million units) and `Factor` (millionths), with exact decimal parsing and formatting and text marshaling. No floating point anywhere.
+- `Meter` with predefined, non-overlapping token meters (input excluding cache, cache read, 5-minute and 1-hour cache writes, output including reasoning, reasoning, audio) and per-unit meters (requests, images, seconds, web searches); any string is a meter. `Usage` maps meters to quantities.
+- `Price` with base rates, threshold `Tier`s (long-context prices) and `ServiceTier`s (batch, flex, priority rates, tiers and factors). `Price.Charge` returns a `Breakdown`: one line per meter, rounded half up to a nano-dollar, the factor, the total and the unpriced meters. Reasoning tokens with their own rate are charged once, out of the output tokens.
+- `Catalog` finds prices by exact name, alias or `*` pattern (most literal characters win), case-insensitively, with price histories by effective date, and swaps its entries atomically with `Replace`.
+- `Pricing` quotes the cost and the sale price of a request from cost and sale catalogs, a markup, group factors and time-of-day `Window`s; `Quote.Margin` returns the difference.
+- `ImportLiteLLM` reads LiteLLM's `model_prices_and_context_window.json` into catalog entries, converting per-token USD prices to exact rates through their decimal text, with `_above_Nk_tokens` tiers and `_priority`, `_flex`, `_batches` service tiers, and reports skipped models and unmapped price keys.

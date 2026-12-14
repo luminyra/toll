@@ -1,0 +1,62 @@
+{
+  "sample_spec": {
+    "input_cost_per_token": 0.0,
+    "litellm_provider": "one of https://docs.litellm.ai/docs/providers",
+    "max_tokens": "LEGACY parameter"
+  },
+  "claude-sonnet-example": {
+    "cache_creation_input_token_cost": 3.75e-06,
+    "cache_creation_input_token_cost_above_1hr": 6e-06,
+    "cache_read_input_token_cost": 3e-07,
+    "input_cost_per_token": 3e-06,
+    "input_cost_per_token_above_200k_tokens": 6e-06,
+    "output_cost_per_token": 1.5e-05,
+    "output_cost_per_token_above_200k_tokens": 2.25e-05,
+    "input_cost_per_token_batches": 1.5e-06,
+    "litellm_provider": "anthropic",
+    "max_input_tokens": 200000,
+    "mode": "chat",
+    "search_context_cost_per_query": {
+      "search_context_size_high": 0.01,
+      "search_context_size_low": 0.01,
+      "search_context_size_medium": 0.01
+    },
+    "supports_vision": true
+  },
+  "gpt-example": {
+    "input_cost_per_token": 1.25e-06,
+    "output_cost_per_token": 1e-05,
+    "cache_read_input_token_cost": 1.25e-07,
+    "input_cost_per_token_priority": 2.5e-06,
+    "output_cost_per_token_priority": 2e-05,
+    "input_cost_per_token_above_272k_tokens_priority": 5e-06,
+    "input_cost_per_token_flex": "6.25e-07",
+    "output_cost_per_reasoning_token": 1e-05,
+    "output_cost_per_pixel": 1e-09,
+    "mode": "responses"
+  },
+  "GPT-Example": {
+    "input_cost_per_token": 1e-06
+  },
+  "image-example": {
+    "output_cost_per_image": 0.04,
+    "input_cost_per_image": 0.0025,
+    "input_cost_per_request": 0.001,
+    "mode": "image_generation"
+  },
+  "free-example": {
+    "input_cost_per_token": 0,
+    "output_cost_per_token": 0
+  },
+  "unpriced-example": {
+    "output_cost_per_pixel": 1e-09,
+    "input_cost_per_token": null,
+    "max_tokens": 4096
+  },
+  "odd-example": {
+    "input_cost_per_token": true,
+    "output_cost_per_token": "abc",
+    "search_context_cost_per_query": 3,
+    "cache_read_input_token_cost": -1e-07
+  }
+}
