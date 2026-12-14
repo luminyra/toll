@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/toll/logo.webp" alt="A teal adding machine with a brass crank and a paper receipt." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/toll/logo-v4.webp" alt="An abacus with three beads." width="96" height="96">
 
 # toll
 
@@ -17,7 +17,7 @@ toll works out what a request costs. You tell it how many tokens, images or seco
 - **Spending limits.** [`toll/budget`](#enforce-spending-limits) caps what each key, member or project may spend per rolling or calendar window, across gateway processes sharing PostgreSQL.
 - **Only the standard library** and [errs](https://github.com/luminyra/errs). The PostgreSQL store uses `database/sql`; bring your own driver.
 
-<p align="center"><img src="https://images.luminyra.dev/luminyra/github/toll/cover.webp" alt="Two brass coins sit beside a vintage adding machine with a curled receipt." width="640"></p>
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/toll/cover-v4.webp" alt="An abacus and a folded receipt illustrate usage-based pricing." width="640"></p>
 
 ## Install
 
@@ -29,7 +29,7 @@ Requires Go 1.27 or later.
 
 ## Getting started
 
-<p align="center"><a href="https://images.luminyra.dev/luminyra/github/toll/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/toll/demo.webp" alt="At $3 per million input tokens, toll prices 1,200 input tokens at $0.0036." width="760"></a></p>
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/toll/demo-v4.webp"><img src="https://images.luminyra.dev/luminyra/github/toll/demo-v4.webp" alt="Input, cached reads and output cost $0.0036, $0.012 and $0.012 for a total of $0.0276." width="760"></a></p>
 
 ```go
 price := toll.Price{
