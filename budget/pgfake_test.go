@@ -362,3 +362,94 @@ func TestPostgresStoreFailures(t *testing.T) {
 		t.Fatalf("refusal %+v %v", refusal, err)
 	}
 }
+
+func TestPostgresStoreHook(t *testing.T) {
+	ctx := t.Context()
+	plain, f := fakeStore(t)
+	if err := plain.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	type seen struct {
+		budget.SQLStatement
+		err      error
+		finished bool
+	}
+	var mu sync.Mutex
+	var got []*seen
+	s := plain.WithHook(func(ctx context.Context, st budget.SQLStatement) (context.Context, func(error)) {
+		e := &seen{SQLStatement: st}
+		mu.Lock()
+		got = append(got, e)
+		mu.Unlock()
+		return ctx, func(err error) { e.err, e.finished = err, true }
+	})
+	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	c := budget.Counter{Subject: "s", Period: "day", Bucket: at}
+	res := budget.Reservation{RequestID: "r", Estimate: 1, Created: at, Expires: at,
+		Checks:  []budget.Check{{Subject: "s", Period: "day", First: at, Last: at, Max: 100}},
+		Reserve: []budget.Counter{c}, Charge: []budget.Counter{c}}
+	if _, _, err := s.Reserve(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	type step struct{ op, table, sql string }
+	want := []step{
+		{"begin", "", ""},
+		{"query", "toll_budget_holds", "INSERT INTO toll_budget_holds"},
+		{"exec", "", "SELECT pg_advisory_xact_lock"},
+		{"query", "toll_budget_counters", "SELECT bucket"},
+		{"exec", "toll_budget_counters", "INSERT INTO toll_budget_counters"},
+		{"commit", "", ""},
+	}
+	check := func(want []step) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("hook saw %d statements, want %d", len(got), len(want))
+		}
+		for i, w := range want {
+			g := got[i]
+			if g.Op != w.op || g.Table != w.table || !strings.HasPrefix(g.SQL, w.sql) || (w.sql == "") != (g.SQL == "") || !g.finished {
+				t.Errorf("statement %d = %+v, want %+v", i, *g, w)
+			}
+		}
+		got = nil
+	}
+	check(want)
+
+	// A reservation seen before reads its state; the missing row of the
+	// insert is no error.
+	if _, _, err := s.Reserve(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	if got[1].err != nil {
+		t.Errorf("insert of a seen reservation reported %v", got[1].err)
+	}
+	check([]step{{"begin", "", ""}, {"query", "toll_budget_holds", "INSERT"}, {"query", "toll_budget_holds", "SELECT state"}, {"commit", "", ""}})
+
+	// A failing statement reports its error and rolls back.
+	f.setFail("SELECT state, estimate")
+	if _, err := s.Settle(ctx, "r", 1, at); !errors.Is(err, errFake) {
+		t.Fatalf("settle: %v", err)
+	}
+	f.setFail("")
+	if !errors.Is(got[1].err, errFake) {
+		t.Errorf("failed statement reported %v", got[1].err)
+	}
+	check([]step{{"begin", "", ""}, {"query", "toll_budget_holds", "SELECT state, estimate"}, {"rollback", "", ""}})
+
+	if _, err := s.Sum(ctx, "s", "day", at, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Report(ctx, "day", at, at, ""); err != nil {
+		t.Fatal(err)
+	}
+	check([]step{{"query", "toll_budget_counters", "SELECT COALESCE"}, {"query", "toll_budget_counters", "SELECT subject"}})
+
+	// A hook that returns no finish function, and a nil hook, are fine.
+	quiet := plain.WithHook(func(ctx context.Context, _ budget.SQLStatement) (context.Context, func(error)) { return ctx, nil })
+	if _, err := quiet.Settle(ctx, "r", 1, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WithHook(nil).Sweep(ctx, at, at); err != nil || len(got) != 0 {
+		t.Errorf("nil hook: %v, hook saw %d statements", err, len(got))
+	}
+}

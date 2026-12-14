@@ -2,6 +2,7 @@ package budget_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -44,4 +45,26 @@ func Example() {
 	// Output:
 	// 429: key:42 used 1.20 of its 5h0m0s limit
 	// member:ada spent 1.20
+}
+
+// A hook sees each statement of the store, for tracing or metrics. With cask
+// and obs/otelcask, convert the statement to a cask.Statement and pass it to
+// the hook that traces the rest of your queries.
+func ExamplePostgresStore_WithHook() {
+	var db *sql.DB // opened with a PostgreSQL driver, such as pgx
+	store, err := budget.NewPostgresStore(db)
+	if err != nil {
+		log.Fatal(err)
+	}
+	store = store.WithHook(func(ctx context.Context, s budget.SQLStatement) (context.Context, func(error)) {
+		start := time.Now()
+		return ctx, func(err error) {
+			log.Printf("%s %s %s: %v in %s", s.Op, s.Table, s.SQL, err, time.Since(start))
+		}
+	})
+	tracker, err := budget.New(store, budget.Config{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tracker.Close()
 }

@@ -8,6 +8,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `PostgresStore.WithHook` returns a copy of the store that reports each statement, begin, commit and rollback included, as a `SQLStatement` with cask's `Op`, `Table` and `SQL` fields, to a `SQLHook`, so a cask hook such as `obs/otelcask`'s can trace the statements that go straight to `database/sql`.
 - `Amount` (nano-dollars), `Rate` (micro-dollars per million units) and `Factor` (millionths), with exact decimal parsing and formatting and text marshaling. No floating point anywhere.
 - `Meter` with predefined, non-overlapping token meters (input excluding cache, cache read, 5-minute and 1-hour cache writes, output including reasoning, reasoning, audio) and per-unit meters (requests, images, seconds, web searches); any string is a meter. `Usage` maps meters to quantities.
 - `Price` with base rates, threshold `Tier`s (long-context prices) and `ServiceTier`s (batch, flex, priority rates, tiers and factors). `Price.Charge` returns a `Breakdown`: one line per meter, rounded half up to a nano-dollar, the factor, the total and the unpriced meters. Reasoning tokens with their own rate are charged once, out of the output tokens.

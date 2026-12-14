@@ -158,6 +158,15 @@ err = hold.Settle(ctx, quote.Sale.Total) // or hold.Release(ctx) when it failed
 
 `PostgresStore` keeps a row per subject, window and bucket, plus a row per hold, in `toll_budget_counters` and `toll_budget_holds`. A reservation takes a transaction-scoped advisory lock per subject it checks, so reservations sharing a subject serialize across processes and others do not wait; settlements only add to counters. That suits a team gateway of tens of requests a second on one or a few servers. `Migrate` creates the tables idempotently under an advisory lock; to manage them in your own migrations, copy the files of `budget.Migrations`. Put them in another schema with the connection's `search_path`. `MemoryStore` implements the same contract in memory.
 
+The store's statements go straight to `database/sql`, so a hook that your database library runs around its own queries does not see them. `WithHook` returns a copy of the store that reports each statement, begin, commit and rollback included, as a `SQLStatement` with the same `Op`, `Table` and `SQL` fields as cask's `Statement`, to a `SQLHook`. To trace them with the cask hook from `obs/otelcask`:
+
+```go
+hook := otelcask.Hook(ins) // the cask.Hook your cask.DB uses
+store = store.WithHook(func(ctx context.Context, s budget.SQLStatement) (context.Context, func(error)) {
+	return hook(ctx, cask.Statement{System: "postgresql", Op: s.Op, Table: s.Table, SQL: s.SQL})
+})
+```
+
 ## How it works
 
 Each line is `quantity × rate × factor ÷ 10⁹`, computed in 64-bit integers with a math/big fallback for large products, rounded half up to a whole nano-dollar. The total is the sum of the rounded lines, so a breakdown always adds up. Quantities, rates and factors must not be negative, and a product beyond the int64 range is an error, not a wrapped value.
