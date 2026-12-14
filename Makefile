@@ -5,7 +5,7 @@ MODULES := .
 export GOWORK := off
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy vet fix test cover examples check vuln bench
+.PHONY: help fmt fmt-check tidy vet fix test cover examples check vuln bench integration
 
 help: ## List targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -38,10 +38,10 @@ fix: ## Show Go modernizations
 test: ## Run tests
 	$(call in_modules,$(GO) test -count=1 ./...)
 
-cover: ## Verify coverage with randomized race tests in each module
+cover: ## Verify coverage of the library packages (not internal test helpers) with randomized race tests
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -r "$$tmp"' EXIT; \
 	for module in $(MODULES); do (cd "$$module" && \
-		pkg=. && if [ "$$module" = "." ]; then pkg=./...; fi && \
+		pkg=$$($(GO) list ./... | grep -v '/internal/' | paste -sd, -) && \
 		$(GO) test -race -shuffle=on -count=1 -coverpkg="$$pkg" -coverprofile="$$tmp/cover" ./... && \
 		$(GO) tool cover -func="$$tmp/cover" | awk -v min="$(COVER_MIN)" '/^total:/ { print; exit ($$NF+0 < min) }'); done
 
@@ -55,3 +55,6 @@ check: fmt-check tidy vet cover examples ## Run the repository checks
 
 bench: ## Benchmark the library
 	$(GO) test -run='^$$' -bench=. -benchmem -count=$(COUNT) .
+
+integration: ## Run the budget PostgresStore contract against a disposable PostgreSQL server
+	GO="$(GO)" ./integration.sh

@@ -12,7 +12,8 @@ toll works out what a request costs. You tell it how many tokens, images or seco
 - **Catalogs.** Exact names, aliases and `*` patterns, case-insensitive, swapped atomically for hot reload.
 - **Cost and sale price.** `Pricing` quotes what the provider charges you and what you charge, with a markup, group discounts and time-of-day windows.
 - **LiteLLM prices.** `ImportLiteLLM` loads LiteLLM's community price list and reports what it could not map.
-- **Only the standard library** and [errs](https://github.com/luminyra/errs).
+- **Spending limits.** [`toll/budget`](#enforce-spending-limits) caps what each key, member or project may spend per rolling or calendar window, across gateway processes sharing PostgreSQL.
+- **Only the standard library** and [errs](https://github.com/luminyra/errs). The PostgreSQL store uses `database/sql`; bring your own driver.
 
 ## Install
 
@@ -114,6 +115,43 @@ margin, known := q.Margin()
 
 The markup, group and window factors multiply into one factor, rounded to a millionth, that scales each sale line. A window whose end is not after its start runs past midnight. `Quote.Cost` is nil when the cost catalog has no price for the model.
 
+### Enforce spending limits
+
+Package `budget` caps spending per subject, an opaque string such as `key:42`, `member:ada` or `project:search`. A request is charged to several subjects at once, each with its own limits:
+
+```go
+store, _ := budget.NewPostgresStore(db) // any database/sql driver, such as pgx
+if err := store.Migrate(ctx); err != nil { … }
+tracker, _ := budget.New(store, budget.Config{Location: shanghai})
+defer tracker.Close()
+
+budgets := []budget.Budget{
+	{Subject: "key:42", Limits: []budget.Limit{{Window: budget.Rolling(5 * time.Hour), Max: 20 * toll.Dollar}}},
+	{Subject: "member:ada", Limits: []budget.Limit{
+		{Window: budget.Day, Max: 50 * toll.Dollar},
+		{Window: budget.Month, Max: 500 * toll.Dollar},
+	}},
+	{Subject: "project:search"}, // no limit, counted for reports
+}
+hold, err := tracker.Reserve(ctx, requestID, budgets, estimate)
+var exceeded *budget.Exceeded
+if errors.As(err, &exceeded) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(exceeded.RetryAfter(time.Now()).Seconds())))
+	// 429: exceeded.Subject, exceeded.Limit, exceeded.Used, exceeded.ResetsAt
+}
+// … forward the request, price its usage with toll …
+err = hold.Settle(ctx, quote.Sale.Total) // or hold.Release(ctx) when it failed
+```
+
+- **All or nothing.** `Reserve` holds the estimate against every limit of every subject in one transaction, or against none and returns an `*Exceeded` for the first limit without room. A limit that is already used up refuses even a zero estimate.
+- **Settling never fails for being over.** The actual cost is recorded in full even when it exceeds the estimate or the limit, and later reservations are refused until it leaves the window. The cost counts in the buckets current when the request was reserved.
+- **Windows.** `Rolling(d)` counts the current bucket and the eleven before it, buckets being d/12 long and aligned to multiples of that length, so it covers between 11/12 of d and all of it, and spending leaves it up to d/12 early. `Day`, `Week` (from Monday) and `Month` follow the calendar in `Config.Location`.
+- **When it resets.** `Exceeded.ResetsAt` is when enough of the oldest buckets leave the window for the request to fit, or the next calendar period; it is zero when the estimate alone exceeds the limit. Requests in flight that end sooner can free room earlier.
+- **Idempotent.** A second `Reserve` with the same request ID returns the existing hold, and settling or releasing twice does nothing. Holds left open longer than `HoldTTL` (30 minutes) are released by a background sweep but can still be settled; ended holds are remembered for `Retention` (24 hours).
+- **Usage.** `Spent(ctx, subject, window)` returns what a subject spent and has reserved in a window now, and `Report(ctx, from, to, prefix)` totals spending per subject from an hourly series, for dashboards.
+
+`PostgresStore` keeps a row per subject, window and bucket, plus a row per hold, in `toll_budget_counters` and `toll_budget_holds`. A reservation takes a transaction-scoped advisory lock per subject it checks, so reservations sharing a subject serialize across processes and others do not wait; settlements only add to counters. That suits a team gateway of tens of requests a second on one or a few servers. `Migrate` creates the tables idempotently under an advisory lock; to manage them in your own migrations, copy the files of `budget.Migrations`. Put them in another schema with the connection's `search_path`. `MemoryStore` implements the same contract in memory.
+
 ## How it works
 
 Each line is `quantity × rate × factor ÷ 10⁹`, computed in 64-bit integers with a math/big fallback for large products, rounded half up to a whole nano-dollar. The total is the sum of the rounded lines, so a breakdown always adds up. Quantities, rates and factors must not be negative, and a product beyond the int64 range is an error, not a wrapped value.
@@ -121,7 +159,8 @@ Each line is `quantity × rate × factor ÷ 10⁹`, computed in 64-bit integers 
 ## Development
 
 ```sh
-make check   # formatting, tidy, vet, race tests with coverage, examples
+make check        # formatting, tidy, vet, race tests with coverage, examples
+make integration  # the PostgreSQL store against a disposable server in Docker, or POSTGRES_DSN
 ```
 
 ## License

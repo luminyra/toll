@@ -1,0 +1,409 @@
+// Package budgettest checks that a budget.Store keeps the contract that
+// budget.Tracker relies on. The in-memory store runs it in unit tests and
+// the PostgreSQL store in make integration.
+package budgettest
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/luminyra/toll"
+	"github.com/luminyra/toll/budget"
+)
+
+// unique returns a name no other run uses, so that runs can share a database.
+func unique(name string) string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return name + "-" + hex.EncodeToString(b[:])
+}
+
+var base = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+// res builds a reservation that checks and reserves the "day" bucket at
+// base for each subject with limit max, and charges it plus "hour".
+func res(id string, estimate, max toll.Amount, subjects ...string) budget.Reservation {
+	r := budget.Reservation{RequestID: id, Estimate: estimate, Created: base, Expires: base.Add(time.Hour)}
+	for _, s := range subjects {
+		r.Checks = append(r.Checks, budget.Check{Subject: s, Period: "day", First: base, Last: base, Max: max})
+		c := budget.Counter{Subject: s, Period: "day", Bucket: base}
+		r.Reserve = append(r.Reserve, c)
+		r.Charge = append(r.Charge, c, budget.Counter{Subject: s, Period: "hour", Bucket: base})
+	}
+	return r
+}
+
+func sum(t *testing.T, s budget.Store, subject, period string) budget.Spend {
+	t.Helper()
+	sp, err := s.Sum(t.Context(), subject, period, base, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp
+}
+
+func reserve(t *testing.T, s budget.Store, r budget.Reservation) (budget.State, *budget.Refusal) {
+	t.Helper()
+	state, refusal, err := s.Reserve(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, refusal
+}
+
+// Run runs the contract against the store.
+func Run(t *testing.T, s budget.Store) {
+	t.Run("reserve and settle", func(t *testing.T) { testReserveSettle(t, s) })
+	t.Run("idempotent", func(t *testing.T) { testIdempotent(t, s) })
+	t.Run("refusal", func(t *testing.T) { testRefusal(t, s) })
+	t.Run("range", func(t *testing.T) { testRange(t, s) })
+	t.Run("sweep", func(t *testing.T) { testSweep(t, s) })
+	t.Run("report", func(t *testing.T) { testReport(t, s) })
+	t.Run("concurrent", func(t *testing.T) { testConcurrent(t, s) })
+}
+
+func testReserveSettle(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a, b := unique("a"), unique("b")
+	if state, refusal := reserve(t, s, res(unique("r"), 4, 10, a, b)); state != budget.Open || refusal != nil {
+		t.Fatalf("reserve %v %+v", state, refusal)
+	}
+	id := unique("r")
+	reserve(t, s, res(id, 3, 10, a, b))
+	if sp := sum(t, s, a, "day"); sp.Spent != 0 || sp.Reserved != 7 || sp.Subject != a {
+		t.Fatalf("reserved %+v", sp)
+	}
+	if found, err := s.Settle(ctx, id, 5, base); err != nil || !found {
+		t.Fatalf("settle %v %v", found, err)
+	}
+	for _, subject := range []string{a, b} {
+		if sp := sum(t, s, subject, "day"); sp.Spent != 5 || sp.Reserved != 4 {
+			t.Fatalf("%s day %+v", subject, sp)
+		}
+		if sp := sum(t, s, subject, "hour"); sp.Spent != 5 || sp.Reserved != 0 {
+			t.Fatalf("%s hour %+v", subject, sp)
+		}
+	}
+	rel := unique("r")
+	reserve(t, s, res(rel, 2, 100, a))
+	if found, err := s.Release(ctx, rel, base); err != nil || !found {
+		t.Fatalf("release %v %v", found, err)
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 4 {
+		t.Fatalf("after release %+v", sp)
+	}
+	// A zero estimate reserves nothing; a reservation without checks
+	// passes and still charges.
+	zero := unique("z")
+	reserve(t, s, res(zero, 0, 100, a))
+	free := res(unique("free"), 5, 0)
+	free.Charge = []budget.Counter{{Subject: a, Period: "hour", Bucket: base}}
+	if state, refusal := reserve(t, s, free); state != budget.Open || refusal != nil {
+		t.Fatalf("unchecked %v %+v", state, refusal)
+	}
+	if _, err := s.Settle(ctx, free.RequestID, 1, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Settle(ctx, zero, 0, base); err != nil {
+		t.Fatal(err)
+	}
+	if sp := sum(t, s, a, "hour"); sp.Spent != 6 {
+		t.Fatalf("hour %+v", sp)
+	}
+}
+
+func testIdempotent(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a := unique("a")
+	id := unique("r")
+	reserve(t, s, res(id, 4, 10, a))
+	if state, refusal := reserve(t, s, res(id, 4, 10, a)); state != budget.Open || refusal != nil {
+		t.Fatalf("repeat %v %+v", state, refusal)
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 4 {
+		t.Fatalf("reserved twice %+v", sp)
+	}
+	for range 2 {
+		if found, err := s.Settle(ctx, id, 4, base); err != nil || !found {
+			t.Fatalf("settle %v %v", found, err)
+		}
+	}
+	if found, err := s.Release(ctx, id, base); err != nil || !found {
+		t.Fatalf("release after settle %v %v", found, err)
+	}
+	if sp := sum(t, s, a, "day"); sp.Spent != 4 || sp.Reserved != 0 {
+		t.Fatalf("after repeats %+v", sp)
+	}
+	if state, _ := reserve(t, s, res(id, 4, 10, a)); state != budget.Settled {
+		t.Fatalf("state %v", state)
+	}
+	rel := unique("r")
+	reserve(t, s, res(rel, 1, 10, a))
+	s.Release(ctx, rel, base)
+	if found, _ := s.Settle(ctx, rel, 9, base); !found {
+		t.Fatal("released hold not found")
+	}
+	if state, _ := reserve(t, s, res(rel, 1, 10, a)); state != budget.Released {
+		t.Fatalf("state %v", state)
+	}
+	if sp := sum(t, s, a, "day"); sp.Spent != 4 {
+		t.Fatalf("settled after release %+v", sp)
+	}
+	if found, err := s.Settle(ctx, unique("none"), 1, base); err != nil || found {
+		t.Fatalf("unknown settle %v %v", found, err)
+	}
+	if found, err := s.Release(ctx, unique("none"), base); err != nil || found {
+		t.Fatalf("unknown release %v %v", found, err)
+	}
+}
+
+func testRefusal(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a, b := unique("a"), unique("b")
+	id := unique("r")
+	reserve(t, s, res(id, 6, 10, b))
+	s.Settle(ctx, id, 6, base)
+	if state, refusal := reserve(t, s, res(unique("r"), 4, 10, a)); state != budget.Open || refusal != nil {
+		t.Fatal("first reservation refused")
+	}
+	// b has 6 of 10: 5 more does not fit, and a is not charged either.
+	_, refusal := reserve(t, s, res(unique("r"), 5, 10, a, b))
+	if refusal == nil || refusal.Check != 1 || refusal.Used != 6 || len(refusal.Buckets) != 1 || refusal.Buckets[0].Amount != 6 || !refusal.Buckets[0].Start.Equal(base) {
+		t.Fatalf("refusal %+v", refusal)
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 4 {
+		t.Fatalf("partial reservation %+v", sp)
+	}
+	refusedID := unique("r")
+	if _, refusal := reserve(t, s, res(refusedID, 5, 10, a, b)); refusal == nil {
+		t.Fatal("not refused")
+	}
+	// A refused reservation leaves no hold behind.
+	if found, _ := s.Settle(ctx, refusedID, 1, base); found {
+		t.Fatal("refused reservation recorded a hold")
+	}
+	// Exactly full fits; then even a zero estimate is refused.
+	if _, refusal := reserve(t, s, res(unique("r"), 4, 10, b)); refusal != nil {
+		t.Fatalf("exact fit refused %+v", refusal)
+	}
+	if _, refusal := reserve(t, s, res(unique("r"), 0, 10, b)); refusal == nil || refusal.Used != 10 {
+		t.Fatalf("zero estimate at the limit %+v", refusal)
+	}
+}
+
+func testRange(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a := unique("a")
+	for i, at := range []time.Time{base.Add(-2 * time.Hour), base.Add(-time.Hour), base} {
+		r := budget.Reservation{RequestID: unique("r"), Estimate: toll.Amount(i + 1), Created: at, Expires: at.Add(time.Hour),
+			Reserve: []budget.Counter{{Subject: a, Period: "r3h", Bucket: at}}}
+		r.Charge = r.Reserve
+		reserve(t, s, r)
+		s.Settle(ctx, r.RequestID, toll.Amount(i+1), at)
+	}
+	check := budget.Check{Subject: a, Period: "r3h", First: base.Add(-time.Hour), Last: base, Max: 5}
+	_, refusal := reserve(t, s, budget.Reservation{RequestID: unique("r"), Estimate: 1, Created: base, Expires: base, Checks: []budget.Check{check}})
+	if refusal == nil || refusal.Used != 5 || len(refusal.Buckets) != 2 || refusal.Buckets[0].Amount != 2 {
+		t.Fatalf("refusal %+v", refusal)
+	}
+	check.Max = 6
+	if _, refusal := reserve(t, s, budget.Reservation{RequestID: unique("r"), Estimate: 1, Created: base, Expires: base, Checks: []budget.Check{check}}); refusal != nil {
+		t.Fatalf("refused %+v", refusal)
+	}
+	sp, err := s.Sum(ctx, a, "r3h", base.Add(-2*time.Hour), base)
+	if err != nil || sp.Spent != 6 {
+		t.Fatalf("sum %+v %v", sp, err)
+	}
+}
+
+func testSweep(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a := unique("a")
+	stale, fresh, ended := unique("stale"), unique("fresh"), unique("ended")
+	r := res(stale, 3, 100, a)
+	r.Expires = base.Add(time.Minute)
+	reserve(t, s, r)
+	r = res(fresh, 2, 100, a)
+	r.Expires = base.Add(time.Hour)
+	reserve(t, s, r)
+	reserve(t, s, res(ended, 1, 100, a))
+	s.Settle(ctx, ended, 1, base)
+	n, err := s.Sweep(ctx, base.Add(30*time.Minute), base.Add(-time.Hour))
+	if err != nil || n < 1 {
+		t.Fatalf("sweep %v %v", n, err)
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 2 || sp.Spent != 1 {
+		t.Fatalf("after sweep %+v", sp)
+	}
+	// An expired hold can still be settled, without giving back twice.
+	if found, err := s.Settle(ctx, stale, 4, base); err != nil || !found {
+		t.Fatalf("settle expired %v %v", found, err)
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 2 || sp.Spent != 5 {
+		t.Fatalf("after late settle %+v", sp)
+	}
+	exp2 := unique("exp2")
+	r = res(exp2, 7, 100, a)
+	r.Expires = base
+	reserve(t, s, r)
+	s.Sweep(ctx, base.Add(time.Second), base.Add(-time.Hour))
+	if found, _ := s.Release(ctx, exp2, base); !found {
+		t.Fatal("expired hold not found")
+	}
+	if found, _ := s.Settle(ctx, exp2, 7, base); !found {
+		t.Fatal("released hold not found")
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 2 || sp.Spent != 5 {
+		t.Fatalf("after release of expired %+v", sp)
+	}
+	// Ended holds are forgotten after retention.
+	if _, err := s.Sweep(ctx, base, base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := s.Settle(ctx, ended, 1, base); found {
+		t.Fatal("ended hold not forgotten")
+	}
+	if found, _ := s.Settle(ctx, fresh, 2, base); !found {
+		t.Fatal("open hold forgotten")
+	}
+}
+
+func testReport(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	prefix := unique("team") + ":"
+	for i, subject := range []string{prefix + "b", prefix + "a", prefix + "c"} {
+		for h := range 3 {
+			at := base.Add(time.Duration(h) * time.Hour)
+			id := unique("r")
+			r := budget.Reservation{RequestID: id, Estimate: 1, Created: at, Expires: at.Add(time.Hour),
+				Charge: []budget.Counter{{Subject: subject, Period: "hour", Bucket: at}}}
+			reserve(t, s, r)
+			s.Settle(ctx, id, toll.Amount(10*(i+1)), at)
+		}
+	}
+	other := unique("other")
+	reserve(t, s, budget.Reservation{RequestID: unique("r"), Created: base, Expires: base, Charge: []budget.Counter{{Subject: other, Period: "hour", Bucket: base}}})
+	got, err := s.Report(ctx, "hour", base.Add(time.Hour), base.Add(2*time.Hour), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprint([]budget.Spend{{Subject: prefix + "a", Spent: 40}, {Subject: prefix + "b", Spent: 20}, {Subject: prefix + "c", Spent: 60}})
+	if fmt.Sprint(got) != want {
+		t.Fatalf("report %v, want %v", got, want)
+	}
+	if got, err := s.Report(ctx, "hour", base, base, unique("nobody")); err != nil || len(got) != 0 {
+		t.Fatalf("empty report %v %v", got, err)
+	}
+}
+
+// testConcurrent reserves against one limit from many goroutines and
+// checks that the reservations that passed fit in it.
+func testConcurrent(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a, b := unique("a"), unique("b")
+	const max = 100
+	var granted atomic.Int64
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for i := range 30 {
+				est := toll.Amount(w%3 + 1)
+				id := fmt.Sprintf("%s-%d-%d", a, w, i)
+				_, refusal, err := s.Reserve(ctx, res(id, est, max, a, b))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if refusal == nil {
+					granted.Add(int64(est))
+					if i%2 == 0 {
+						if _, err := s.Settle(ctx, id, est, base); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	sp := sum(t, s, a, "day")
+	if granted.Load() > max || int64(sp.Spent+sp.Reserved) != granted.Load() {
+		t.Fatalf("granted %d of %d; counters %+v", granted.Load(), max, sp)
+	}
+	if granted.Load() < max/2 {
+		t.Fatalf("granted only %d of %d", granted.Load(), max)
+	}
+	if got := sum(t, s, b, "day"); got != (budget.Spend{Subject: b, Spent: sp.Spent, Reserved: sp.Reserved}) {
+		t.Fatalf("subjects diverged: %+v vs %+v", got, sp)
+	}
+}
+
+// RunTrackers reserves and settles through several trackers sharing the
+// store and checks that together they keep within a limit.
+func RunTrackers(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	subject := unique("key")
+	member := unique("member")
+	const limit = 5 * toll.Dollar
+	budgets := []budget.Budget{
+		{Subject: subject, Limits: []budget.Limit{{Window: budget.Rolling(5 * time.Hour), Max: limit}, {Window: budget.Month, Max: 100 * toll.Dollar}}},
+		{Subject: member},
+	}
+	var trackers []*budget.Tracker
+	for range 3 {
+		tr, err := budget.New(s, budget.Config{SweepInterval: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Close()
+		trackers = append(trackers, tr)
+	}
+	var spent atomic.Int64
+	var wg sync.WaitGroup
+	for w := range 12 {
+		wg.Go(func() {
+			tr := trackers[w%len(trackers)]
+			cost := toll.Amount(w%4+1) * toll.Dollar / 10
+			for i := range 40 {
+				h, err := tr.Reserve(ctx, fmt.Sprintf("%s-%d-%d", subject, w, i), budgets, cost)
+				var ex *budget.Exceeded
+				if errors.As(err, &ex) {
+					if ex.Subject != subject || ex.Used+cost <= limit && cost > 0 {
+						t.Errorf("refusal %+v", ex)
+					}
+					continue
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := h.Settle(ctx, cost); err != nil {
+					t.Error(err)
+					return
+				}
+				spent.Add(int64(cost))
+			}
+		})
+	}
+	wg.Wait()
+	sp, err := trackers[0].Spent(ctx, subject, budget.Rolling(5*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.Spent > limit || sp.Reserved != 0 || int64(sp.Spent) != spent.Load() {
+		t.Fatalf("spent %+v of %v, settled %v", sp, limit, toll.Amount(spent.Load()))
+	}
+	if m, _ := trackers[1].Spent(ctx, subject, budget.Month); m.Spent != sp.Spent {
+		t.Fatalf("month %+v", m)
+	}
+	report, err := trackers[2].Report(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), member)
+	if err != nil || len(report) != 1 || report[0].Spent != sp.Spent {
+		t.Fatalf("report %+v %v", report, err)
+	}
+}
