@@ -500,3 +500,21 @@ func TestImportLiteLLMServiceTierTiers(t *testing.T) {
 		t.Fatalf("tiers %+v", p.Tiers)
 	}
 }
+
+func TestUsageAdd(t *testing.T) {
+	var u toll.Usage
+	u = u.Add(toll.Usage{toll.InputTokens: 2, "custom": 1})
+	u = u.Add(toll.Usage{toll.InputTokens: 3})
+	if u[toll.InputTokens] != 5 || u["custom"] != 1 {
+		t.Fatalf("usage %v", u)
+	}
+	p := toll.Price{Rates: map[toll.Meter]toll.Rate{"b": 1, "a": 1, toll.OutputTokens: 1}}
+	b, _ := p.Charge(toll.Usage{"b": 1, "a": 1, toll.OutputTokens: 1, toll.InputTokens: 1}, "")
+	var order []toll.Meter
+	for _, l := range b.Lines {
+		order = append(order, l.Meter)
+	}
+	if !slices.Equal(order, []toll.Meter{toll.OutputTokens, "a", "b"}) || !slices.Equal(b.Unpriced, []toll.Meter{toll.InputTokens}) {
+		t.Fatalf("order %v unpriced %v", order, b.Unpriced)
+	}
+}
