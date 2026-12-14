@@ -54,4 +54,4 @@ bench: ## Benchmark the library
 	$(GO) test -run='^$$' -bench=. -benchmem -count=$(COUNT) .
 
 integration: ## Run the budget PostgresStore contract against a disposable PostgreSQL server
-	GO="$(GO)" ./integration.sh
+	GO="$(GO)" ./scripts/integration.sh

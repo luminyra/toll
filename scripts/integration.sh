@@ -19,5 +19,5 @@ if [ -z "${POSTGRES_DSN:-}" ]; then
 fi
 # The module holds the driver and replaces toll with this checkout, so it
 # runs outside any go.work.
-cd "$(dirname "$0")/internal/integration"
+cd "$(dirname "$0")/../internal/integration"
 GOWORK=off "${GO:-go}" test -race -count=1 -v ./...
