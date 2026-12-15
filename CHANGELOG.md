@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+Released as `v0.4.0`.
+
 ### Added
 
 - `InputCharacters` meter for prices per character of input text, as text-to-speech is billed, and `PerMinute`, which turns a per-minute price into the per-second rate of `AudioSeconds` or `Seconds`.
