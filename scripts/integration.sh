@@ -7,7 +7,7 @@ cleanup() {
 }
 trap cleanup EXIT
 if [ -z "${POSTGRES_DSN:-}" ]; then
-    pg=$(docker run -d --rm -e POSTGRES_PASSWORD=test -e POSTGRES_DB=toll -p 127.0.0.1::5432 postgres:16)
+    pg=$(docker run -d --rm -e POSTGRES_PASSWORD=test -e POSTGRES_DB=toll -p 127.0.0.1::5432 postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328)
     pg_host=$(docker port "$pg" 5432/tcp)
     attempts=90
     until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -d toll >/dev/null 2>&1; do
