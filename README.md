@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/toll/logo-v4.webp" alt="An abacus with three beads." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/toll/logo-v5.webp" alt="A brass balance weighing amber beads against a coral coin." width="96" height="96">
 
 # toll
 
