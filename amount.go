@@ -54,6 +54,19 @@ const DollarPerMillion Rate = 1_000_000
 // PerUnit returns the rate of a per-unit price, such as 4*Cent per image.
 func PerUnit(price Amount) Rate { return Rate(price) * 1000 }
 
+// PerMinute returns the per-second rate of a per-minute price, such as
+// 6*Milli a minute of transcribed audio, for a meter counted in seconds
+// like [AudioSeconds]. The rate is rounded half up to a millionth of a
+// dollar per million seconds; a price above about $553 million a minute
+// does not fit and returns the largest rate.
+func PerMinute(price Amount) Rate {
+	v, err := mulDivRound(int64(price), 1000, 1, 60)
+	if err != nil {
+		return Rate(1<<63 - 1)
+	}
+	return Rate(v)
+}
+
 // ParseRate parses a decimal number of dollars per million units, such as
 // "3" or "0.075".
 func ParseRate(s string) (Rate, error) {

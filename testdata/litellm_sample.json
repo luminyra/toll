@@ -44,6 +44,15 @@
     "input_cost_per_request": 0.001,
     "mode": "image_generation"
   },
+  "whisper-example": {
+    "input_cost_per_second": 0.0001,
+    "output_cost_per_second": 0.0001,
+    "mode": "audio_transcription"
+  },
+  "tts-example": {
+    "input_cost_per_character": 1.5e-05,
+    "mode": "audio_speech"
+  },
   "free-example": {
     "input_cost_per_token": 0,
     "output_cost_per_token": 0

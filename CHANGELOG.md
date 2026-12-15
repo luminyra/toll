@@ -6,6 +6,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `InputCharacters` meter for prices per character of input text, as text-to-speech is billed, and `PerMinute`, which turns a per-minute price into the per-second rate of `AudioSeconds` or `Seconds`.
+- `ImportLiteLLM` maps `input_cost_per_character` to `InputCharacters`.
+- The README describes how to price speech-to-text and text-to-speech by duration, characters or tokens without charging the same audio twice.
+
+### Changed
+
+- `AudioSeconds` and `Seconds` are documented as input audio and generated media; `Breakdown` lines list `InputCharacters` between them.
+
 ## [0.3.0] - 2026-12-15
 
 Released as `v0.3.0`.

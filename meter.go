@@ -14,6 +14,12 @@ type Meter string
 // usage report never counts a token twice: InputTokens excludes the tokens
 // read from or written to a prompt cache, and ReasoningTokens is the part
 // of OutputTokens spent on reasoning.
+//
+// Audio has two kinds of meter, for the two ways providers bill it: by
+// tokens (AudioInputTokens, AudioOutputTokens) and by duration or text
+// length (AudioSeconds, InputCharacters, Seconds). They measure the same
+// audio, so fill the ones the provider bills by, or give a price rates
+// for one kind only.
 const (
 	InputTokens        Meter = "input_tokens"          // prompt tokens, excluding cache reads and writes
 	CacheReadTokens    Meter = "cache_read_tokens"     // prompt tokens read from a cache
@@ -26,8 +32,9 @@ const (
 	Requests           Meter = "requests"              // calls
 	Images             Meter = "images"                // images in the prompt
 	OutputImages       Meter = "output_images"         // generated images
-	AudioSeconds       Meter = "audio_seconds"         // seconds of audio, as for transcription
-	Seconds            Meter = "seconds"               // seconds of processing or generated media
+	AudioSeconds       Meter = "audio_seconds"         // seconds of input audio, as for transcription
+	InputCharacters    Meter = "input_characters"      // characters of input text, as for speech synthesis
+	Seconds            Meter = "seconds"               // seconds of processing or generated media, as for speech synthesis
 	WebSearchCalls     Meter = "web_search_calls"      // web searches run by a built-in tool
 )
 
@@ -38,7 +45,7 @@ var PromptMeters = []Meter{InputTokens, CacheReadTokens, CacheWrite5mTokens, Cac
 var meterOrder = map[Meter]int{
 	InputTokens: 1, CacheReadTokens: 2, CacheWrite5mTokens: 3, CacheWrite1hTokens: 4,
 	OutputTokens: 5, ReasoningTokens: 6, AudioInputTokens: 7, AudioOutputTokens: 8,
-	Requests: 9, Images: 10, OutputImages: 11, AudioSeconds: 12, Seconds: 13, WebSearchCalls: 14,
+	Requests: 9, Images: 10, OutputImages: 11, AudioSeconds: 12, InputCharacters: 13, Seconds: 14, WebSearchCalls: 15,
 }
 
 // compareMeters orders predefined meters as declared, before other meters

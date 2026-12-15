@@ -442,10 +442,10 @@ func TestImportLiteLLM(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Model)
 	}
-	if !slices.Equal(names, []string{"GPT-Example", "claude-sonnet-example", "free-example", "image-example"}) {
+	if !slices.Equal(names, []string{"GPT-Example", "claude-sonnet-example", "free-example", "image-example", "tts-example", "whisper-example"}) {
 		t.Fatalf("models %v", names)
 	}
-	if report.Models != 4 || !slices.Equal(report.Skipped, []string{"gpt-example", "odd-example", "unpriced-example"}) {
+	if report.Models != 6 || !slices.Equal(report.Skipped, []string{"gpt-example", "odd-example", "unpriced-example"}) {
 		t.Fatalf("report %+v", report)
 	}
 	for _, key := range []string{"output_cost_per_pixel", "output_cost_per_token", "input_cost_per_token", "search_context_cost_per_query"} {
@@ -473,6 +473,14 @@ func TestImportLiteLLM(t *testing.T) {
 	img, _ := c.Lookup("image-example", time.Time{})
 	if img.Rates[toll.OutputImages] != toll.PerUnit(4*toll.Cent) || img.Rates[toll.Requests] != toll.PerUnit(toll.Milli) {
 		t.Errorf("image rates %+v", img.Rates)
+	}
+	whisper, _ := c.Lookup("whisper-example", time.Time{})
+	if whisper.Rates[toll.AudioSeconds] != toll.PerMinute(6*toll.Milli) || whisper.Rates[toll.Seconds] != 100_000_000 {
+		t.Errorf("whisper rates %+v", whisper.Rates)
+	}
+	tts, _ := c.Lookup("tts-example", time.Time{})
+	if tts.Rates[toll.InputCharacters] != 15*toll.DollarPerMillion {
+		t.Errorf("tts rates %+v", tts.Rates)
 	}
 	if _, _, err := toll.ImportLiteLLM(strings.NewReader("[")); err == nil {
 		t.Error("bad JSON accepted")
@@ -503,6 +511,45 @@ func TestImportLiteLLMServiceTierTiers(t *testing.T) {
 	}
 	if len(p.Tiers) != 1 || p.Tiers[0].Above != 128_000 {
 		t.Fatalf("tiers %+v", p.Tiers)
+	}
+}
+
+func TestPerMinute(t *testing.T) {
+	for _, c := range []struct {
+		price toll.Amount
+		want  toll.Rate
+	}{
+		{6 * toll.Milli, 100 * toll.DollarPerMillion},               // $0.006 a minute is $0.0001 a second
+		{toll.Cent + 11*toll.Milli/10, 185 * toll.DollarPerMillion}, // $0.0111
+		{toll.Nano, 17}, // 16.67 rounds up
+		{0, 0},
+		{toll.Amount(1<<63 - 1), toll.Rate(1<<63 - 1)},
+	} {
+		if got := toll.PerMinute(c.price); got != c.want {
+			t.Errorf("PerMinute(%s) = %d, want %d", c.price, got, c.want)
+		}
+	}
+}
+
+func TestAudioMeters(t *testing.T) {
+	transcribe := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.AudioSeconds: toll.PerMinute(6 * toll.Milli)}}
+	b, err := transcribe.Charge(toll.Usage{toll.AudioSeconds: 90, toll.Requests: 1}, "")
+	if err != nil || b.Total != 9*toll.Milli || len(b.Lines) != 1 {
+		t.Fatalf("transcription %+v %v", b, err)
+	}
+	speech := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.InputCharacters: 15 * toll.DollarPerMillion}}
+	b, err = speech.Charge(toll.Usage{toll.InputCharacters: 1000, toll.Seconds: 60}, "")
+	if err != nil || b.Total != 15*toll.Milli || !slices.Equal(b.Unpriced, []toll.Meter{toll.Seconds}) {
+		t.Fatalf("speech %+v %v", b, err)
+	}
+	all := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.Seconds: 1, toll.InputCharacters: 1, toll.AudioSeconds: 1, toll.WebSearchCalls: 1}}
+	b, _ = all.Charge(toll.Usage{toll.Seconds: 1, toll.InputCharacters: 1, toll.AudioSeconds: 1, toll.WebSearchCalls: 1}, "")
+	var order []toll.Meter
+	for _, l := range b.Lines {
+		order = append(order, l.Meter)
+	}
+	if !slices.Equal(order, []toll.Meter{toll.AudioSeconds, toll.InputCharacters, toll.Seconds, toll.WebSearchCalls}) {
+		t.Errorf("order %v", order)
 	}
 }
 

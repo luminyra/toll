@@ -41,6 +41,7 @@ var liteLLMBase = map[string]Meter{
 	"input_cost_per_query":                      Requests,
 	"input_cost_per_second":                     AudioSeconds,
 	"input_cost_per_audio_per_second":           AudioSeconds,
+	"input_cost_per_character":                  InputCharacters,
 	"output_cost_per_second":                    Seconds,
 }
 

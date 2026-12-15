@@ -6,7 +6,7 @@
 [![CI](https://github.com/luminyra/toll/actions/workflows/ci.yml/badge.svg)](https://github.com/luminyra/toll/actions/workflows/ci.yml)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/doc/devel/release)
 
-toll works out what a request costs. You tell it how many tokens, images or seconds a model call used, and it prices them from a catalog of model prices, line by line, in whole nano-dollars, without a single floating-point operation.
+toll works out what a request costs. You tell it how many tokens, images, seconds of audio or characters a model call used, and it prices them from a catalog of model prices, line by line, in whole nano-dollars, without a single floating-point operation.
 
 - **Exact money.** `Amount` counts nano-dollars in an int64, `Rate` is micro-dollars per million units, the way providers publish token prices, and `Factor` is in millionths. All three read and write decimal strings such as `"0.075"`.
 - **Tokens counted once.** Input, cache reads, 5-minute and 1-hour cache writes, output and reasoning are separate meters that never overlap, so OpenAI-style and Anthropic-style usage reports price the same way once normalized.
@@ -64,6 +64,27 @@ Fill a `Usage` so that no token appears in two meters:
 
 `ReasoningTokens` is not charged unless the price gives it a rate; then that many output tokens are charged at the reasoning rate and only the rest at the output rate. A meter with a quantity but no rate is left out of the total and listed in `Breakdown.Unpriced`, so a gateway can notice prices it is missing.
 
+### Price speech
+
+Speech APIs are billed by duration, by characters or by tokens, and toll has a meter for each:
+
+| Billed by | Meters | Typical models |
+| --- | --- | --- |
+| duration of the input audio | `AudioSeconds` | `whisper-1`, Groq Whisper, most speech-to-text services |
+| characters of the input text | `InputCharacters` | `tts-1`, `tts-1-hd` |
+| seconds of generated audio | `Seconds` | some text-to-speech services |
+| tokens | `InputTokens` (text), `AudioInputTokens`, `OutputTokens` (text), `AudioOutputTokens` | `gpt-4o-transcribe`, `gpt-4o-mini-tts` |
+
+Per-second rates are rates like any other; `PerMinute` turns the per-minute price providers publish into one:
+
+```go
+whisper := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.AudioSeconds: toll.PerMinute(6 * toll.Milli)}} // $0.006 a minute
+tts := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.InputCharacters: 15 * toll.DollarPerMillion}}      // $15 per million characters
+b, err := whisper.Charge(toll.Usage{toll.AudioSeconds: 150}, "") // $0.015
+```
+
+The token meters and the duration and character meters measure the same audio. Fill the ones the provider reported, or give a price rates for one kind only, so that no audio is charged twice. Rounding a duration to whole seconds is the caller's choice; OpenAI rounds to the nearest second.
+
 ### Price long requests and service tiers
 
 ```go
@@ -103,7 +124,7 @@ catalog, err := toll.NewCatalog(entries)
 log.Printf("%d models, %d skipped, unmapped keys %v", report.Models, len(report.Skipped), report.UnknownKeys)
 ```
 
-Per-token prices such as `3.75e-06` convert through their decimal text into exact rates. The importer maps base prices (input, output, cache read, 5-minute and 1-hour cache creation, reasoning, audio tokens, images, requests, seconds and the medium web-search price), `_above_Nk_tokens` tiers and the `_priority`, `_flex` and `_batches` service tiers, including their combinations. Prices it cannot map, such as per-pixel or per-character ones, are counted per key in the report. toll does not bundle the list; fetch it from the LiteLLM repository or keep your own.
+Per-token prices such as `3.75e-06` convert through their decimal text into exact rates. The importer maps base prices (input, output, cache read, 5-minute and 1-hour cache creation, reasoning, audio tokens, images, requests, input audio seconds (`input_cost_per_second`), generated seconds (`output_cost_per_second`), input characters (`input_cost_per_character`) and the medium web-search price), `_above_Nk_tokens` tiers and the `_priority`, `_flex` and `_batches` service tiers, including their combinations. Prices it cannot map, such as per-pixel ones, are counted per key in the report. toll does not bundle the list; fetch it from the LiteLLM repository or keep your own.
 
 ### Quote cost and sale price
 

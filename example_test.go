@@ -37,6 +37,19 @@ func ExamplePrice_Charge() {
 	// batch 0.0138
 }
 
+func ExamplePerMinute() {
+	// Speech-to-text priced by the minute, text-to-speech by the character.
+	whisper := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.AudioSeconds: toll.PerMinute(6 * toll.Milli)}}
+	tts := toll.Price{Rates: map[toll.Meter]toll.Rate{toll.InputCharacters: 15 * toll.DollarPerMillion}}
+	stt, _ := whisper.Charge(toll.Usage{toll.AudioSeconds: 150}, "")
+	speech, _ := tts.Charge(toll.Usage{toll.InputCharacters: 2000}, "")
+	fmt.Println("150 seconds transcribed:", stt.Total)
+	fmt.Println("2000 characters spoken:", speech.Total)
+	// Output:
+	// 150 seconds transcribed: 0.015
+	// 2000 characters spoken: 0.03
+}
+
 func ExampleCatalog() {
 	catalog, err := toll.NewCatalog([]toll.Entry{
 		{Model: "claude-sonnet-*", Price: toll.Price{Rates: map[toll.Meter]toll.Rate{toll.InputTokens: 3 * toll.DollarPerMillion}}},
