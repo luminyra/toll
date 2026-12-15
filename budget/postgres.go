@@ -239,14 +239,14 @@ func encodeCounters(cs []Counter) (string, error) {
 }
 
 // Reserve implements [Store.Reserve].
-func (s *PostgresStore) Reserve(ctx context.Context, r Reservation) (state State, refusal *Refusal, err error) {
+func (s *PostgresStore) Reserve(ctx context.Context, r Reservation) (result ReserveResult, refusal *Refusal, err error) {
 	reserve, err := encodeCounters(r.Reserve)
 	if err != nil {
-		return "", nil, errs.Wrap(err, "budget: reserve")
+		return ReserveResult{}, nil, errs.Wrap(err, "budget: reserve")
 	}
 	charge, err := encodeCounters(r.Charge)
 	if err != nil {
-		return "", nil, errs.Wrap(err, "budget: reserve")
+		return ReserveResult{}, nil, errs.Wrap(err, "budget: reserve")
 	}
 	errRefused := errors.New("refused")
 	err = s.tx(ctx, "reserve", func(tx conn) error {
@@ -255,12 +255,12 @@ func (s *PostgresStore) Reserve(ctx context.Context, r Reservation) (state State
 VALUES ($1, 'open', $2, $3::jsonb, $4::jsonb, $5, $6) ON CONFLICT (request_id) DO NOTHING RETURNING request_id`,
 			[]any{r.RequestID, r.Estimate, reserve, charge, r.Created, r.Expires}, &id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return tx.row(ctx, holdsTable, `SELECT state FROM toll_budget_holds WHERE request_id = $1`, []any{r.RequestID}, &state)
+			return tx.row(ctx, holdsTable, `SELECT state, estimate FROM toll_budget_holds WHERE request_id = $1`, []any{r.RequestID}, &result.State, &result.Estimate)
 		}
 		if err != nil {
 			return err
 		}
-		state = Open
+		result = ReserveResult{State: Open, Created: true, Estimate: r.Estimate}
 		var subjects []string
 		for _, c := range r.Checks {
 			subjects = append(subjects, c.Subject)
@@ -290,12 +290,12 @@ SELECT x.s, x.p, x.b, $2 FROM jsonb_to_recordset($1::jsonb) AS x(s text, p text,
 ON CONFLICT (subject, period, bucket) DO UPDATE SET reserved = c.reserved + EXCLUDED.reserved`, reserve, r.Estimate)
 	})
 	if refusal != nil {
-		return "", refusal, nil
+		return ReserveResult{}, refusal, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return ReserveResult{}, nil, err
 	}
-	return state, nil, nil
+	return result, nil, nil
 }
 
 func (s *PostgresStore) check(ctx context.Context, tx conn, c Check) (*Refusal, error) {

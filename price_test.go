@@ -294,6 +294,11 @@ func TestCatalogPatternHistory(t *testing.T) {
 
 func TestCatalogReplaceAndEntries(t *testing.T) {
 	c := mustCatalog(t, toll.Entry{Model: "a", Aliases: []string{"b"}, Price: sonnet()})
+	p, _ := c.Lookup("a", time.Time{})
+	clear(p.Rates)
+	if rateOf(t, c, "a", time.Time{}) != 3*toll.DollarPerMillion {
+		t.Fatal("Lookup shares state")
+	}
 	entries := c.Entries()
 	entries[0].Price.Rates[toll.InputTokens] = 0
 	entries[0].Aliases[0] = "z"

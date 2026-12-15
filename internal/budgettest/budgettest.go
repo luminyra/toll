@@ -54,7 +54,7 @@ func reserve(t *testing.T, s budget.Store, r budget.Reservation) (budget.State, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return state, refusal
+	return state.State, refusal
 }
 
 // Run runs the contract against the store.
@@ -119,6 +119,17 @@ func testReserveSettle(t *testing.T, s budget.Store) {
 }
 
 func testIdempotent(t *testing.T, s budget.Store) {
+	id2 := unique("repeat")
+	for _, created := range []bool{true, false} {
+		estimate := toll.Amount(7)
+		if !created {
+			estimate = 10
+		}
+		result, ref, err := s.Reserve(t.Context(), res(id2, estimate, 20, unique("repeat")))
+		if err != nil || ref != nil || result.Created != created || result.Estimate != 7 || result.State != budget.Open {
+			t.Fatalf("repeat %+v %+v %v", result, ref, err)
+		}
+	}
 	ctx := t.Context()
 	a := unique("a")
 	id := unique("r")

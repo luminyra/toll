@@ -150,8 +150,9 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 		}
 		f.holds[id] = fakeHold{state: "open", estimate: arg[int64](args, 1), reserve: arg[string](args, 2), charge: arg[string](args, 3), expires: arg[time.Time](args, 5)}
 		return rows([][]driver.Value{{id}}, "request_id"), nil
-	case strings.HasPrefix(q, "SELECT state FROM"):
-		return rows([][]driver.Value{{f.holds[arg[string](args, 0)].state}}, "state"), nil
+	case strings.HasPrefix(q, "SELECT state, estimate FROM"):
+		h := f.holds[arg[string](args, 0)]
+		return rows([][]driver.Value{{h.state, h.estimate}}, "state", "estimate"), nil
 	case strings.HasPrefix(q, "SELECT bucket, spent + reserved"):
 		var out [][]driver.Value
 		for _, k := range f.sortedKeys() {
@@ -334,7 +335,7 @@ func TestPostgresStoreFailures(t *testing.T) {
 		{"CREATE TABLE", func() error { return s.Migrate(ctx) }},
 		{"COMMIT", func() error { _, _, err := s.Reserve(ctx, res("c1", 1)); return err }},
 		{"INSERT INTO toll_budget_holds", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
-		{"SELECT state FROM", func() error { _, _, err := s.Reserve(ctx, res("open", 1)); return err }},
+		{"SELECT state, estimate FROM", func() error { _, _, err := s.Reserve(ctx, res("open", 1)); return err }},
 		{"hashtextextended", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"SELECT bucket", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"INSERT INTO toll_budget_counters", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},

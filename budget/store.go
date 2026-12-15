@@ -42,6 +42,13 @@ type Reservation struct {
 	Charge []Counter
 }
 
+// ReserveResult describes the stored hold, including its original estimate.
+type ReserveResult struct {
+	State    State
+	Estimate toll.Amount
+	Created  bool // true only for the call that inserted the hold
+}
+
 // Bucket is the amount of one bucket.
 type Bucket struct {
 	Start  time.Time
@@ -86,7 +93,7 @@ type Store interface {
 	// reserved amount of each Reserve counter. It returns the state of
 	// the existing hold, or Open for a new one, and a non-nil Refusal,
 	// recording nothing, when a check fails.
-	Reserve(ctx context.Context, r Reservation) (State, *Refusal, error)
+	Reserve(ctx context.Context, r Reservation) (ReserveResult, *Refusal, error)
 
 	// Settle ends a hold with its actual cost, added to the spent amount
 	// of its Charge counters; an open hold also gives back its estimate.

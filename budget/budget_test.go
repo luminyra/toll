@@ -111,6 +111,10 @@ func TestReserveSettleRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dup, e := tr.Reserve(ctx, "r1", budgets, 1)
+	if e != nil || !h.Created || dup.Created || dup.Estimate() != 2*usd {
+		t.Fatalf("duplicate %+v %v", dup, e)
+	}
 	if h.RequestID() != "r1" || h.Estimate() != 2*usd || h.State() != Open {
 		t.Fatalf("hold %v %v %v", h.RequestID(), h.Estimate(), h.State())
 	}
@@ -250,9 +254,9 @@ func (f *faultStore) Sweep(ctx context.Context, now, forget time.Time) (int, err
 	return f.MemoryStore.Sweep(ctx, now, forget)
 }
 
-func (f *faultStore) Reserve(ctx context.Context, r Reservation) (State, *Refusal, error) {
+func (f *faultStore) Reserve(ctx context.Context, r Reservation) (ReserveResult, *Refusal, error) {
 	if f.refusal != nil {
-		return "", f.refusal, nil
+		return ReserveResult{}, f.refusal, nil
 	}
 	return f.MemoryStore.Reserve(ctx, r)
 }
@@ -338,5 +342,16 @@ func TestStoreErrors(t *testing.T) {
 	var ex *Exceeded
 	if !errors.Is(err, ErrExceeded) || errors.As(err, &ex) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSweepStaleCounters(t *testing.T) {
+	m := new(MemoryStore)
+	now := time.Now()
+	for _, period := range []string{"r60", "hour", "month"} {
+		m.counter(Counter{"s", period, now.Add(-100 * 24 * time.Hour)}).Spent++
+	}
+	if _, err := m.Sweep(t.Context(), now, now.Add(-24*time.Hour)); err != nil || len(m.counters) != 0 {
+		t.Fatalf("stale counters %+v %v", m.counters, err)
 	}
 }

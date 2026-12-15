@@ -170,6 +170,7 @@ func (t *Tracker) run() {
 // Hold is the estimate of one request, reserved against its budgets.
 // Settle it with what the request cost, or Release it.
 type Hold struct {
+	Created   bool // whether this call inserted the hold
 	t         *Tracker
 	requestID string
 	estimate  toll.Amount
@@ -207,14 +208,14 @@ func (t *Tracker) Reserve(ctx context.Context, requestID string, budgets []Budge
 	if err != nil {
 		return nil, err
 	}
-	state, refusal, err := t.store.Reserve(ctx, r)
+	result, refusal, err := t.store.Reserve(ctx, r)
 	if err != nil {
 		return nil, errs.Wrap(err, "budget: reserve", slog.String("request_id", requestID))
 	}
 	if refusal != nil {
 		return nil, t.exceeded(r, budgets, refusal, estimate)
 	}
-	return &Hold{t: t, requestID: requestID, estimate: estimate, state: state}, nil
+	return &Hold{t: t, requestID: requestID, estimate: result.Estimate, state: result.State, Created: result.Created}, nil
 }
 
 type limitRef struct {

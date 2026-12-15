@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,17 +17,9 @@ import (
 // to use. It is safe for concurrent use.
 type MemoryStore struct {
 	mu       sync.Mutex
-	counters map[counterKey]*Spend
+	counters map[string]map[string]map[int64]*Spend // period -> subject -> bucket
 	holds    map[string]*memHold
 }
-
-// counterKey is a Counter with a comparable time.
-type counterKey struct {
-	subject, period string
-	bucket          int64 // Unix nanoseconds
-}
-
-func keyOf(c Counter) counterKey { return counterKey{c.Subject, c.Period, c.Bucket.UnixNano()} }
 
 type memHold struct {
 	r        Reservation
@@ -35,33 +28,41 @@ type memHold struct {
 }
 
 func (m *MemoryStore) counter(c Counter) *Spend {
-	k := keyOf(c)
-	s := m.counters[k]
-	if s == nil {
-		if m.counters == nil {
-			m.counters = map[counterKey]*Spend{}
-		}
-		s = &Spend{Subject: c.Subject}
-		m.counters[k] = s
+	if m.counters == nil {
+		m.counters = make(map[string]map[string]map[int64]*Spend)
 	}
-	return s
+	subjects := m.counters[c.Period]
+	if subjects == nil {
+		subjects = make(map[string]map[int64]*Spend)
+		m.counters[c.Period] = subjects
+	}
+	buckets := subjects[c.Subject]
+	if buckets == nil {
+		buckets = make(map[int64]*Spend)
+		subjects[c.Subject] = buckets
+	}
+	k := c.Bucket.UnixNano()
+	if buckets[k] == nil {
+		buckets[k] = &Spend{Subject: c.Subject}
+	}
+	return buckets[k]
 }
 
 // Reserve implements [Store.Reserve].
-func (m *MemoryStore) Reserve(ctx context.Context, r Reservation) (State, *Refusal, error) {
+func (m *MemoryStore) Reserve(ctx context.Context, r Reservation) (ReserveResult, *Refusal, error) {
 	if err := ctx.Err(); err != nil {
-		return "", nil, err
+		return ReserveResult{}, nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if h := m.holds[r.RequestID]; h != nil {
-		return h.state, nil, nil
+		return ReserveResult{State: h.state, Estimate: h.r.Estimate}, nil, nil
 	}
 	for i, c := range r.Checks {
 		ref := &Refusal{Check: i}
-		for k, s := range m.counters {
-			b := time.Unix(0, k.bucket)
-			if k.subject == c.Subject && k.period == c.Period && !b.Before(c.First) && !b.After(c.Last) {
+		for k, s := range m.counters[c.Period][c.Subject] {
+			b := time.Unix(0, k)
+			if !b.Before(c.First) && !b.After(c.Last) {
 				amount := s.Spent + s.Reserved
 				ref.Used += amount
 				if amount != 0 {
@@ -71,7 +72,7 @@ func (m *MemoryStore) Reserve(ctx context.Context, r Reservation) (State, *Refus
 		}
 		if refused(ref.Used, r.Estimate, c.Max) {
 			slices.SortFunc(ref.Buckets, func(a, b Bucket) int { return a.Start.Compare(b.Start) })
-			return "", ref, nil
+			return ReserveResult{}, ref, nil
 		}
 	}
 	for _, c := range r.Reserve {
@@ -82,7 +83,7 @@ func (m *MemoryStore) Reserve(ctx context.Context, r Reservation) (State, *Refus
 	}
 	r.Checks = nil
 	m.holds[r.RequestID] = &memHold{r: r, state: Open}
-	return Open, nil, nil
+	return ReserveResult{State: Open, Estimate: r.Estimate, Created: true}, nil, nil
 }
 
 // refused reports whether a check with used of max refuses estimate.
@@ -159,6 +160,39 @@ func (m *MemoryStore) Sweep(ctx context.Context, now, forgetBefore time.Time) (i
 			delete(m.holds, id)
 		}
 	}
+	// Keep active windows even when hold retention is shorter. Leave room
+	// for calendar boundaries in different time zones and DST changes.
+	for period, subjects := range m.counters {
+		age := 32 * 24 * time.Hour
+		switch period {
+		case hourly:
+			age = 90 * 24 * time.Hour
+		case "day":
+			age = 48 * time.Hour
+		case "week":
+			age = 8 * 24 * time.Hour
+		default:
+			if seconds, ok := strings.CutPrefix(period, "r"); ok {
+				if d, err := strconv.ParseInt(seconds, 10, 64); err == nil && d > 0 {
+					age = time.Duration(d) * time.Second
+				}
+			}
+		}
+		cutoff := now.Add(-age)
+		for subject, buckets := range subjects {
+			for k, s := range buckets {
+				if s.Reserved == 0 && time.Unix(0, k).Before(cutoff) {
+					delete(buckets, k)
+				}
+			}
+			if len(buckets) == 0 {
+				delete(subjects, subject)
+			}
+		}
+		if len(subjects) == 0 {
+			delete(m.counters, period)
+		}
+	}
 	return n, nil
 }
 
@@ -170,8 +204,8 @@ func (m *MemoryStore) Sum(ctx context.Context, subject, period string, first, la
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := Spend{Subject: subject}
-	for k, s := range m.counters {
-		if k.subject == subject && k.period == period && k.bucket >= first.UnixNano() && k.bucket <= last.UnixNano() {
+	for k, s := range m.counters[period][subject] {
+		if k >= first.UnixNano() && k <= last.UnixNano() {
 			out.Spent += s.Spent
 			out.Reserved += s.Reserved
 		}
@@ -186,21 +220,23 @@ func (m *MemoryStore) Report(ctx context.Context, period string, first, last tim
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	by := map[string]*Spend{}
-	for k, s := range m.counters {
-		if k.period == period && strings.HasPrefix(k.subject, prefix) && k.bucket >= first.UnixNano() && k.bucket <= last.UnixNano() {
-			t := by[k.subject]
-			if t == nil {
-				t = &Spend{Subject: k.subject}
-				by[k.subject] = t
-			}
-			t.Spent += s.Spent
-			t.Reserved += s.Reserved
+	var out []Spend
+	for subject, buckets := range m.counters[period] {
+		if !strings.HasPrefix(subject, prefix) {
+			continue
 		}
-	}
-	out := make([]Spend, 0, len(by))
-	for _, s := range by {
-		out = append(out, *s)
+		total := Spend{Subject: subject}
+		found := false
+		for k, s := range buckets {
+			if k >= first.UnixNano() && k <= last.UnixNano() {
+				found = true
+				total.Spent += s.Spent
+				total.Reserved += s.Reserved
+			}
+		}
+		if found {
+			out = append(out, total)
+		}
 	}
 	slices.SortFunc(out, func(a, b Spend) int { return cmp.Compare(a.Subject, b.Subject) })
 	return out, nil

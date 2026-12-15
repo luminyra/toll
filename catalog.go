@@ -121,8 +121,8 @@ func (c *Catalog) Replace(entries []Entry) error {
 // Lookup returns the price of model in effect at time at, or now when at
 // is zero. An exact name wins over patterns, and among matching patterns
 // the one with the most literal characters, then the earliest, wins. A
-// name or pattern whose prices all start after at does not match. Do not
-// modify the maps of the returned price.
+// name or pattern whose prices all start after at does not match. The returned
+// price owns its maps.
 func (c *Catalog) Lookup(model string, at time.Time) (Price, bool) {
 	t := c.table.Load()
 	if t == nil {
@@ -165,7 +165,7 @@ func (c *Catalog) Entries() []Entry {
 func effective(vs []version, at time.Time) (Price, bool) {
 	for _, v := range vs {
 		if !v.from.After(at) {
-			return v.price, true
+			return v.price.clone(), true
 		}
 	}
 	return Price{}, false
