@@ -428,6 +428,50 @@ func TestPricingWindows(t *testing.T) {
 	}
 }
 
+func TestPricingWindowsDST(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	p := &toll.Pricing{
+		Cost:     mustCatalog(t, toll.Entry{Model: "m", Price: flat(toll.DollarPerMillion)}),
+		Location: ny,
+		Windows:  []toll.Window{{Start: 9 * time.Hour, End: 17 * time.Hour, Factor: 2 * toll.One}},
+	}
+	u := toll.Usage{toll.InputTokens: 1_000_000}
+	// Clocks spring forward on 8 March and fall back on 1 November 2026.
+	for at, want := range map[time.Time]toll.Factor{
+		time.Date(2026, 3, 8, 9, 30, 0, 0, ny):  2 * toll.One,
+		time.Date(2026, 3, 8, 8, 30, 0, 0, ny):  toll.One,
+		time.Date(2026, 3, 8, 16, 30, 0, 0, ny): 2 * toll.One,
+		time.Date(2026, 11, 1, 8, 30, 0, 0, ny): toll.One,
+		time.Date(2026, 11, 1, 9, 30, 0, 0, ny): 2 * toll.One,
+		time.Date(2026, 11, 1, 17, 0, 0, 0, ny): toll.One,
+	} {
+		q, err := p.Quote(toll.Query{Model: "m", Usage: u, At: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Sale.Factor != want {
+			t.Errorf("%v: factor %v, want %v", at, q.Sale.Factor, want)
+		}
+	}
+}
+
+func TestPricingNegativeFactors(t *testing.T) {
+	cost := mustCatalog(t, toll.Entry{Model: "m", Price: flat(toll.DollarPerMillion)})
+	u := toll.Usage{toll.InputTokens: 1_000_000}
+	for name, p := range map[string]*toll.Pricing{
+		"markup": {Cost: cost, Markup: -toll.One},
+		"group":  {Cost: cost, Groups: map[string]toll.Factor{"g": -toll.One}},
+		"window": {Cost: cost, Windows: []toll.Window{{Start: 0, End: 24 * time.Hour, Factor: -toll.One}}},
+	} {
+		if _, err := p.Quote(toll.Query{Model: "m", Usage: u, Group: "g"}); !errors.Is(err, toll.ErrNegative) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestImportLiteLLM(t *testing.T) {
 	f, err := os.Open("testdata/litellm_sample.json")
 	if err != nil {

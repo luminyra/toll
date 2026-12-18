@@ -1,6 +1,7 @@
 package toll
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
@@ -186,5 +187,5 @@ func setRate(p *Price, m Meter, r Rate, above int64, serviceTier string) {
 		}
 	}
 	*tiers = append(*tiers, Tier{Above: above, Rates: map[Meter]Rate{m: r}})
-	slices.SortFunc(*tiers, func(a, b Tier) int { return int(a.Above - b.Above) })
+	slices.SortFunc(*tiers, func(a, b Tier) int { return cmp.Compare(a.Above, b.Above) })
 }

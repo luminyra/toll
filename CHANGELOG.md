@@ -6,6 +6,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `Pricing` matches time-of-day windows against the wall clock, so they no longer shift by an hour on days the clocks change.
+- `Pricing.Quote` fails with `ErrNegative` when the markup, group or window factor it applies is negative.
+- `ImportLiteLLM` sorts tiers without an integer conversion that could overflow.
+
 ## [0.4.0] - 2026-12-15
 
 Released as `v0.4.0`.

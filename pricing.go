@@ -76,7 +76,8 @@ func (q Quote) Margin() (Amount, bool) {
 // the Cost price times Markup, times the group's factor and the window's
 // factor; the factors combine into one, rounded to a millionth, that
 // scales each line. It fails with [ErrUnknownModel] when neither catalog
-// prices the model.
+// prices the model, and with [ErrNegative] when a factor it applies is
+// negative.
 func (p *Pricing) Quote(q Query) (Quote, error) {
 	at := q.At
 	if at.IsZero() {
@@ -95,7 +96,14 @@ func (p *Pricing) Quote(q Query) (Quote, error) {
 		}
 		out.Cost = &b
 	}
-	factor, err := p.Groups[q.Group].orOne().mul(p.window(at))
+	group, window := p.Groups[q.Group], p.window(at)
+	if group < 0 {
+		return Quote{}, errs.Wrap(ErrNegative, "toll: group factor", slog.String("group", q.Group))
+	}
+	if window < 0 {
+		return Quote{}, errs.Wrap(ErrNegative, "toll: window factor")
+	}
+	factor, err := group.orOne().mul(window)
 	if err != nil {
 		return Quote{}, err
 	}
@@ -106,6 +114,9 @@ func (p *Pricing) Quote(q Query) (Quote, error) {
 	if !ok {
 		if !hasCost {
 			return Quote{}, errs.Wrap(ErrUnknownModel, "", slog.String("model", q.Model))
+		}
+		if p.Markup < 0 {
+			return Quote{}, errs.Wrap(ErrNegative, "toll: markup")
 		}
 		sale = cost
 		if factor, err = factor.mul(p.Markup.orOne()); err != nil {
@@ -125,9 +136,11 @@ func (p *Pricing) window(at time.Time) Factor {
 		loc = time.UTC
 	}
 	at = at.In(loc)
-	y, m, d := at.Date()
-	midnight := time.Date(y, m, d, 0, 0, 0, 0, loc)
-	offset := at.Sub(midnight)
+	// The wall clock, not the time elapsed since midnight, which differs
+	// on days the clocks change.
+	h, m, s := at.Clock()
+	offset := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute +
+		time.Duration(s)*time.Second + time.Duration(at.Nanosecond())
 	for _, w := range p.Windows {
 		if w.End > w.Start {
 			if offset >= w.Start && offset < w.End && onDay(w.Days, at.Weekday()) {
