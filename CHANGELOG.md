@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-21
+
+Released as `v0.4.4`.
+
+### Changed
+
+- Retract `v0.4.2`: its PostgreSQL Sweep deleted hourly series older than 90 days, which Report needs; use v0.4.3 or later.
+
 ## [0.4.3] - 2026-12-20
 
 Released as `v0.4.3`.
