@@ -214,6 +214,23 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 			}
 		}
 		return rows(nil), nil
+	case strings.HasPrefix(q, "WITH RECURSIVE p"):
+		seen := map[string]bool{}
+		for k := range f.counters {
+			seen[k.period] = true
+		}
+		var out [][]driver.Value
+		for _, p := range slices.Sorted(maps.Keys(seen)) {
+			out = append(out, []driver.Value{p})
+		}
+		return rows(out, "period"), nil
+	case strings.HasPrefix(q, "DELETE FROM toll_budget_counters"):
+		for k, v := range f.counters {
+			if k.period == arg[string](args, 0) && k.bucket < arg[time.Time](args, 1).UnixNano() && v.reserved == 0 {
+				delete(f.counters, k)
+			}
+		}
+		return rows(nil), nil
 	case strings.HasPrefix(q, "SELECT COALESCE(sum(spent)"):
 		var spent, reserved int64
 		for k, v := range f.counters {
@@ -347,6 +364,8 @@ func TestPostgresStoreFailures(t *testing.T) {
 		{"UPDATE toll_budget_counters", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"SET state = 'expired'", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"DELETE FROM", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
+		{"WITH RECURSIVE", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
+		{"DELETE FROM toll_budget_counters", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"SELECT COALESCE", func() error { _, err := s.Sum(ctx, "s", "day", at, at); return err }},
 		{"SELECT subject", func() error { _, err := s.Report(ctx, "day", at, at, ""); return err }},
 	}

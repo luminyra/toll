@@ -60,6 +60,13 @@ func TestAmountText(t *testing.T) {
 	if toll.PerUnit(4*toll.Cent) != 40_000_000_000 {
 		t.Errorf("PerUnit = %v", toll.PerUnit(4*toll.Cent))
 	}
+	// PerUnit saturates instead of wrapping around.
+	if r := toll.PerUnit(toll.Amount(1 << 62)); r != toll.Rate(1<<63-1) {
+		t.Errorf("PerUnit overflow = %d", r)
+	}
+	if r := toll.PerUnit(toll.Amount(-1 << 62)); r != toll.Rate(-1<<63) {
+		t.Errorf("PerUnit negative overflow = %d", r)
+	}
 }
 
 func sonnet() toll.Price {
@@ -568,6 +575,8 @@ func TestPerMinute(t *testing.T) {
 		{toll.Nano, 17}, // 16.67 rounds up
 		{0, 0},
 		{toll.Amount(1<<63 - 1), toll.Rate(1<<63 - 1)},
+		{-toll.Nano, -17}, // rounds like a positive price
+		{toll.Amount(-1 << 63), toll.Rate(-1 << 63)},
 	} {
 		if got := toll.PerMinute(c.price); got != c.want {
 			t.Errorf("PerMinute(%s) = %d, want %d", c.price, got, c.want)
@@ -612,5 +621,22 @@ func TestUsageAdd(t *testing.T) {
 	}
 	if !slices.Equal(order, []toll.Meter{toll.OutputTokens, "a", "b"}) || !slices.Equal(b.Unpriced, []toll.Meter{toll.InputTokens}) {
 		t.Fatalf("order %v unpriced %v", order, b.Unpriced)
+	}
+}
+
+// The community file is not validated: a duplicate key or an invalid byte
+// in a description must not fail the whole import.
+func TestImportLiteLLMLenient(t *testing.T) {
+	doc := "{\"m\": {\"input_cost_per_token\": 9e-06, \"input_cost_per_token\": 1e-06, \"note\": \"caf\xe9\"}," +
+		"\"m\": {\"output_cost_per_token\": 2e-06}}"
+	entries, _, err := toll.ImportLiteLLM(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries %+v", entries)
+	}
+	if r := entries[0].Price.Rates; r[toll.InputTokens] != 1_000_000 || r[toll.OutputTokens] != 2_000_000 {
+		t.Fatalf("rates %+v", r)
 	}
 }

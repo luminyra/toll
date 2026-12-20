@@ -57,7 +57,22 @@ func reserve(t *testing.T, s budget.Store, r budget.Reservation) (budget.State, 
 	return state.State, refusal
 }
 
-// Run runs the contract against the store.
+func settle(t *testing.T, s budget.Store, id string, actual toll.Amount, at time.Time) {
+	t.Helper()
+	if found, err := s.Settle(t.Context(), id, actual, at); err != nil || !found {
+		t.Fatalf("settle %s: %v %v", id, found, err)
+	}
+}
+
+func release(t *testing.T, s budget.Store, id string) {
+	t.Helper()
+	if found, err := s.Release(t.Context(), id, base); err != nil || !found {
+		t.Fatalf("release %s: %v %v", id, found, err)
+	}
+}
+
+// Run runs the contract against the store. The counters subtest sweeps
+// far into the future, so it runs last.
 func Run(t *testing.T, s budget.Store) {
 	t.Run("reserve and settle", func(t *testing.T) { testReserveSettle(t, s) })
 	t.Run("idempotent", func(t *testing.T) { testIdempotent(t, s) })
@@ -66,6 +81,7 @@ func Run(t *testing.T, s budget.Store) {
 	t.Run("sweep", func(t *testing.T) { testSweep(t, s) })
 	t.Run("report", func(t *testing.T) { testReport(t, s) })
 	t.Run("concurrent", func(t *testing.T) { testConcurrent(t, s) })
+	t.Run("counters", func(t *testing.T) { testCounters(t, s) })
 }
 
 func testReserveSettle(t *testing.T, s budget.Store) {
@@ -156,7 +172,7 @@ func testIdempotent(t *testing.T, s budget.Store) {
 	}
 	rel := unique("r")
 	reserve(t, s, res(rel, 1, 10, a))
-	s.Release(ctx, rel, base)
+	release(t, s, rel)
 	if found, _ := s.Settle(ctx, rel, 9, base); !found {
 		t.Fatal("released hold not found")
 	}
@@ -179,7 +195,7 @@ func testRefusal(t *testing.T, s budget.Store) {
 	a, b := unique("a"), unique("b")
 	id := unique("r")
 	reserve(t, s, res(id, 6, 10, b))
-	s.Settle(ctx, id, 6, base)
+	settle(t, s, id, 6, base)
 	if state, refusal := reserve(t, s, res(unique("r"), 4, 10, a)); state != budget.Open || refusal != nil {
 		t.Fatal("first reservation refused")
 	}
@@ -216,7 +232,7 @@ func testRange(t *testing.T, s budget.Store) {
 			Reserve: []budget.Counter{{Subject: a, Period: "r3h", Bucket: at}}}
 		r.Charge = r.Reserve
 		reserve(t, s, r)
-		s.Settle(ctx, r.RequestID, toll.Amount(i+1), at)
+		settle(t, s, r.RequestID, toll.Amount(i+1), at)
 	}
 	check := budget.Check{Subject: a, Period: "r3h", First: base.Add(-time.Hour), Last: base, Max: 5}
 	_, refusal := reserve(t, s, budget.Reservation{RequestID: unique("r"), Estimate: 1, Created: base, Expires: base, Checks: []budget.Check{check}})
@@ -244,7 +260,7 @@ func testSweep(t *testing.T, s budget.Store) {
 	r.Expires = base.Add(time.Hour)
 	reserve(t, s, r)
 	reserve(t, s, res(ended, 1, 100, a))
-	s.Settle(ctx, ended, 1, base)
+	settle(t, s, ended, 1, base)
 	n, err := s.Sweep(ctx, base.Add(30*time.Minute), base.Add(-time.Hour))
 	if err != nil || n < 1 {
 		t.Fatalf("sweep %v %v", n, err)
@@ -263,7 +279,9 @@ func testSweep(t *testing.T, s budget.Store) {
 	r = res(exp2, 7, 100, a)
 	r.Expires = base
 	reserve(t, s, r)
-	s.Sweep(ctx, base.Add(time.Second), base.Add(-time.Hour))
+	if _, err := s.Sweep(ctx, base.Add(time.Second), base.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if found, _ := s.Release(ctx, exp2, base); !found {
 		t.Fatal("expired hold not found")
 	}
@@ -285,6 +303,53 @@ func testSweep(t *testing.T, s budget.Store) {
 	}
 }
 
+// testCounters checks that Sweep deletes obsolete unreserved buckets and
+// keeps the hourly series for 90 days, active windows and reserved buckets.
+func testCounters(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	a := unique("a")
+	charge := func(period string, at time.Time, settled bool) {
+		t.Helper()
+		id := unique("r")
+		c := budget.Counter{Subject: a, Period: period, Bucket: at}
+		reserve(t, s, budget.Reservation{RequestID: id, Estimate: 1, Created: at, Expires: at.Add(1000 * time.Hour),
+			Reserve: []budget.Counter{c}, Charge: []budget.Counter{c}})
+		if settled {
+			settle(t, s, id, 1, at)
+		}
+	}
+	old := base.Add(-100 * 24 * time.Hour)
+	charge("hour", old, true)                        // past 90 days
+	charge("hour", base.Add(-30*24*time.Hour), true) // within 90 days
+	charge("day", base.Add(-72*time.Hour), true)     // past the day window
+	charge("day", base, true)                        // today
+	charge("r60", base.Add(-2*time.Minute), true)    // past the rolling window
+	charge("month", base.Add(-40*24*time.Hour), false)
+	if _, err := s.Sweep(ctx, base, base.Add(-1000*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	span := func(period string, first time.Time) budget.Spend {
+		t.Helper()
+		sp, err := s.Sum(ctx, a, period, first, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sp
+	}
+	if sp := span("hour", old); sp.Spent != 1 {
+		t.Fatalf("hourly series %+v", sp)
+	}
+	if sp := span("day", old); sp.Spent != 1 {
+		t.Fatalf("day buckets %+v", sp)
+	}
+	if sp := span("r60", old); sp.Spent != 0 {
+		t.Fatalf("rolling buckets %+v", sp)
+	}
+	if sp := span("month", old); sp.Reserved != 1 {
+		t.Fatalf("reserved bucket deleted %+v", sp)
+	}
+}
+
 func testReport(t *testing.T, s budget.Store) {
 	ctx := t.Context()
 	prefix := unique("team") + ":"
@@ -295,7 +360,7 @@ func testReport(t *testing.T, s budget.Store) {
 			r := budget.Reservation{RequestID: id, Estimate: 1, Created: at, Expires: at.Add(time.Hour),
 				Charge: []budget.Counter{{Subject: subject, Period: "hour", Bucket: at}}}
 			reserve(t, s, r)
-			s.Settle(ctx, id, toll.Amount(10*(i+1)), at)
+			settle(t, s, id, toll.Amount(10*(i+1)), at)
 		}
 	}
 	other := unique("other")

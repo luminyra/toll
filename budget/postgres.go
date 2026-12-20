@@ -370,7 +370,9 @@ func (s *PostgresStore) Release(ctx context.Context, requestID string, at time.T
 }
 
 // Sweep implements [Store.Sweep]. It expires at most 1,000 holds per call,
-// skipping holds that other transactions have locked.
+// skipping holds that other transactions have locked, and deletes up to
+// 10,000 obsolete unreserved buckets per period, keeping the same buckets
+// as [MemoryStore]: 90 days of the hourly series and the active windows.
 func (s *PostgresStore) Sweep(ctx context.Context, now, forgetBefore time.Time) (int, error) {
 	n := 0
 	err := s.tx(ctx, "sweep", func(tx conn) error {
@@ -403,12 +405,46 @@ WHERE state = 'open' AND expires_at < $1 ORDER BY expires_at LIMIT 1000 FOR UPDA
 			}
 			n++
 		}
-		return tx.exec(ctx, holdsTable, `DELETE FROM toll_budget_holds WHERE state <> 'open' AND finished_at < $1`, forgetBefore)
+		if err := tx.exec(ctx, holdsTable, `DELETE FROM toll_budget_holds WHERE state <> 'open' AND finished_at < $1`, forgetBefore); err != nil {
+			return err
+		}
+		return sweepCounters(ctx, tx, now)
 	})
 	if err != nil {
 		return 0, err
 	}
 	return n, nil
+}
+
+// sweepCounters deletes unreserved buckets older than [counterAge]. It
+// finds the periods with a loose scan of the (period, bucket) index, so
+// that each delete is an index range scan.
+func sweepCounters(ctx context.Context, tx conn, now time.Time) error {
+	var periods []string
+	err := tx.rows(ctx, countersTable, `WITH RECURSIVE p AS (
+	SELECT min(period) AS period FROM toll_budget_counters
+	UNION ALL
+	SELECT (SELECT min(period) FROM toll_budget_counters WHERE period > p.period) FROM p WHERE p.period IS NOT NULL
+)
+SELECT period FROM p WHERE period IS NOT NULL`, nil, func(rows *sql.Rows) error {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return err
+		}
+		periods = append(periods, p)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range periods {
+		if err := tx.exec(ctx, countersTable, `DELETE FROM toll_budget_counters WHERE (subject, period, bucket) IN (
+	SELECT subject, period, bucket FROM toll_budget_counters
+	WHERE period = $1 AND bucket < $2 AND reserved = 0 LIMIT 10000)`, p, now.Add(-counterAge(p))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Sum implements [Store.Sum].

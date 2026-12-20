@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luminyra/toll"
@@ -262,26 +263,27 @@ func (f *faultStore) Reserve(ctx context.Context, r Reservation) (ReserveResult,
 }
 
 func TestBackgroundSweep(t *testing.T) {
-	f := &faultStore{MemoryStore: &MemoryStore{}}
-	f.failSweep.Store(true)
-	tr, err := New(f, Config{SweepInterval: 2 * time.Millisecond, Logger: quiet()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for f.sweeps.Load() < 3 {
-		if time.Now().After(deadline) {
-			t.Fatal("no background sweeps")
+	synctest.Test(t, func(t *testing.T) {
+		f := &faultStore{MemoryStore: &MemoryStore{}}
+		f.failSweep.Store(true)
+		tr, err := New(f, Config{SweepInterval: time.Minute, Logger: quiet()})
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	f.failSweep.Store(false)
-	n := f.sweeps.Load()
-	for f.sweeps.Load() < n+2 {
-		time.Sleep(time.Millisecond)
-	}
-	tr.Close()
-	tr.Close()
+		defer tr.Close()
+		time.Sleep(3*time.Minute + time.Second)
+		synctest.Wait()
+		if n := f.sweeps.Load(); n != 3 {
+			t.Fatalf("failing sweeps = %d, want 3", n)
+		}
+		f.failSweep.Store(false)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if n := f.sweeps.Load(); n != 5 {
+			t.Fatalf("sweeps = %d, want 5", n)
+		}
+		tr.Close()
+	})
 }
 
 func TestInvalid(t *testing.T) {

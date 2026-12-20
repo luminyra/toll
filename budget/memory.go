@@ -3,6 +3,7 @@ package budget
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,24 +161,8 @@ func (m *MemoryStore) Sweep(ctx context.Context, now, forgetBefore time.Time) (i
 			delete(m.holds, id)
 		}
 	}
-	// Keep active windows even when hold retention is shorter. Leave room
-	// for calendar boundaries in different time zones and DST changes.
 	for period, subjects := range m.counters {
-		age := 32 * 24 * time.Hour
-		switch period {
-		case hourly:
-			age = 90 * 24 * time.Hour
-		case "day":
-			age = 48 * time.Hour
-		case "week":
-			age = 8 * 24 * time.Hour
-		default:
-			if seconds, ok := strings.CutPrefix(period, "r"); ok {
-				if d, err := strconv.ParseInt(seconds, 10, 64); err == nil && d > 0 {
-					age = time.Duration(d) * time.Second
-				}
-			}
-		}
+		age := counterAge(period)
 		cutoff := now.Add(-age)
 		for subject, buckets := range subjects {
 			for k, s := range buckets {
@@ -240,4 +225,25 @@ func (m *MemoryStore) Report(ctx context.Context, period string, first, last tim
 	}
 	slices.SortFunc(out, func(a, b Spend) int { return cmp.Compare(a.Subject, b.Subject) })
 	return out, nil
+}
+
+// counterAge is how long a store keeps the unreserved buckets of a period:
+// 90 days of the hourly series for reports, and a window's length plus room
+// for calendar boundaries in other time zones and DST changes for the
+// rest. Active windows are kept even when hold retention is shorter.
+func counterAge(period string) time.Duration {
+	switch period {
+	case hourly:
+		return 90 * 24 * time.Hour
+	case "day":
+		return 48 * time.Hour
+	case "week":
+		return 8 * 24 * time.Hour
+	}
+	if seconds, ok := strings.CutPrefix(period, "r"); ok {
+		if d, err := strconv.ParseInt(seconds, 10, 64); err == nil && d > 0 {
+			return time.Duration(min(d, math.MaxInt64/int64(time.Second))) * time.Second
+		}
+	}
+	return 32 * 24 * time.Hour
 }

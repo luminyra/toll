@@ -1,6 +1,10 @@
 package toll
 
-import "github.com/luminyra/errs"
+import (
+	"math"
+
+	"github.com/luminyra/errs"
+)
 
 // Amount is a sum of money in nano-dollars, billionths of a US dollar. An
 // int64 holds about ±9.2 billion dollars, and a nano-dollar is small enough
@@ -52,17 +56,34 @@ type Rate int64
 const DollarPerMillion Rate = 1_000_000
 
 // PerUnit returns the rate of a per-unit price, such as 4*Cent per image.
-func PerUnit(price Amount) Rate { return Rate(price) * 1000 }
+// A price beyond about $9.2 million a unit does not fit and returns the
+// largest rate (the smallest for a negative price).
+func PerUnit(price Amount) Rate {
+	v, err := mulDivRound(int64(price), 1000, 1, 1)
+	if err != nil {
+		return saturate(price)
+	}
+	return Rate(v)
+}
+
+// saturate returns the largest rate of the sign of price.
+func saturate(price Amount) Rate {
+	if price < 0 {
+		return Rate(math.MinInt64)
+	}
+	return Rate(math.MaxInt64)
+}
 
 // PerMinute returns the per-second rate of a per-minute price, such as
 // 6*Milli a minute of transcribed audio, for a meter counted in seconds
 // like [AudioSeconds]. The rate is rounded half up to a millionth of a
-// dollar per million seconds; a price above about $553 million a minute
-// does not fit and returns the largest rate.
+// dollar per million seconds, halves away from zero; a price above about
+// $553 million a minute does not fit and returns the largest rate (the
+// smallest for a negative price).
 func PerMinute(price Amount) Rate {
 	v, err := mulDivRound(int64(price), 1000, 1, 60)
 	if err != nil {
-		return Rate(1<<63 - 1)
+		return saturate(price)
 	}
 	return Rate(v)
 }

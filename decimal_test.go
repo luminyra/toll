@@ -91,6 +91,16 @@ func TestMulDivRound(t *testing.T) {
 		{math.MaxInt64, 2, 1, 1, 0, true},
 		{math.MaxInt64, 1, 1, 1, math.MaxInt64, false},
 		{math.MaxInt64 / 2, 2, 1, 1, math.MaxInt64 - 1, false},
+		// Negative operands round halves away from zero, like positive ones.
+		{-3, 5, 1, 2, -8, false},
+		{3, -5, 1, 2, -8, false},
+		{-3, -5, 1, 2, 8, false},
+		{-1, 1, 1, 3, 0, false},
+		{-2, 1, 1, 3, -1, false},
+		{math.MinInt64, 1, 1, 1, math.MinInt64, false},
+		{math.MinInt64, -1, 1, 1, 0, true},
+		{math.MinInt64, 2, 1, 1, 0, true},
+		{math.MinInt64, 3, 1, 3, math.MinInt64, false},
 	}
 	for _, c := range cases {
 		got, err := mulDivRound(c.a, c.b, c.c, c.d)

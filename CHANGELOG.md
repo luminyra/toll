@@ -6,6 +6,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-20
+
+Released as `v0.4.2`.
+
+### Fixed
+
+- `budget.PostgresStore.Sweep` deletes obsolete unreserved buckets from `toll_budget_counters`, keeping 90 days of the hourly series and the active windows like `MemoryStore`, so the table no longer grows without bound. It deletes up to 10,000 rows per window and sweep.
+- `ImportLiteLLM` accepts duplicate keys and invalid UTF-8 in the price file, as the encoding/json v1 decoder did, instead of failing the whole import.
+- `PerUnit` saturates instead of wrapping around for prices beyond about $9.2 million a unit, and `PerMinute` rounds negative prices like positive ones.
+- The store contract tests check the errors of `Settle`, `Release` and `Sweep`, and the background sweep test runs on a fake clock.
+
 ## [0.4.1] - 2026-12-18
 
 Released as `v0.4.1`.

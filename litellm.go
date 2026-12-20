@@ -55,6 +55,11 @@ var liteLLMServiceTiers = map[string]string{
 	"balanced":  "balanced",
 }
 
+// liteLLMJSON accepts what the encoding/json v1 decoder accepted, so that a
+// duplicate key or a stray invalid byte in the community-maintained file
+// does not fail the whole import. A duplicate key keeps its last value.
+var liteLLMJSON = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+
 var liteLLMKey = regexp.MustCompile(`^(.+?)(?:_above_(\d+)k_tokens)?(?:_(priority|flex|batches|ultrafast|balanced))?$`)
 
 // ImportLiteLLM reads prices in the format of LiteLLM's
@@ -72,7 +77,7 @@ var liteLLMKey = regexp.MustCompile(`^(.+?)(?:_above_(\d+)k_tokens)?(?:_(priorit
 // Entries are sorted by model name.
 func ImportLiteLLM(r io.Reader) ([]Entry, LiteLLMReport, error) {
 	var doc map[string]map[string]jsontext.Value
-	if err := json.UnmarshalRead(r, &doc); err != nil {
+	if err := json.UnmarshalRead(r, &doc, liteLLMJSON); err != nil {
 		return nil, LiteLLMReport{}, errs.Wrap(err, "toll: read LiteLLM prices")
 	}
 	report := LiteLLMReport{UnknownKeys: map[string]int{}}
@@ -92,7 +97,7 @@ func ImportLiteLLM(r io.Reader) ([]Entry, LiteLLMReport, error) {
 			raw := fields[key]
 			if key == "search_context_cost_per_query" {
 				var sizes map[string]jsontext.Value
-				if json.Unmarshal(raw, &sizes) == nil {
+				if json.Unmarshal(raw, &sizes, liteLLMJSON) == nil {
 					if rate, ok := liteLLMRate(sizes["search_context_size_medium"]); ok {
 						setRate(&p, WebSearchCalls, rate, 0, "")
 						priced = true
@@ -144,7 +149,7 @@ func ImportLiteLLM(r io.Reader) ([]Entry, LiteLLMReport, error) {
 func liteLLMRate(raw jsontext.Value) (Rate, bool) {
 	text := string(raw)
 	if raw.Kind() == '"' {
-		if json.Unmarshal(raw, &text) != nil {
+		if json.Unmarshal(raw, &text, liteLLMJSON) != nil {
 			return 0, false
 		}
 	} else if raw.Kind() != '0' {

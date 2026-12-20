@@ -142,25 +142,46 @@ func formatScaled(v int64, scale, minFrac int) string {
 	return string(b)
 }
 
-// mulDivRound returns round(a × b × c / d) for non-negative a, b, c and a
-// positive d, rounding half up, or ErrOverflow if it exceeds int64.
+// mulDivRound returns round(a × b × c / d) for a positive d, rounding
+// halves away from zero, or ErrOverflow if it exceeds int64.
 func mulDivRound(a, b, c, d int64) (int64, error) {
-	if hi, lo := bits.Mul64(uint64(a), uint64(b)); hi == 0 {
-		if hi2, n := bits.Mul64(lo, uint64(c)); hi2 == 0 {
+	neg := (a < 0) != (b < 0) != (c < 0)
+	limit := uint64(math.MaxInt64)
+	if neg {
+		limit++ // -2^63 fits
+	}
+	if hi, lo := bits.Mul64(abs64(a), abs64(b)); hi == 0 {
+		if hi2, n := bits.Mul64(lo, abs64(c)); hi2 == 0 {
 			if n2, carry := bits.Add64(n, uint64(d/2), 0); carry == 0 {
-				if q := n2 / uint64(d); q <= math.MaxInt64 {
-					return int64(q), nil
+				q := n2 / uint64(d)
+				if q > limit {
+					return 0, errs.Wrap(ErrOverflow, "")
 				}
-				return 0, errs.Wrap(ErrOverflow, "")
+				if neg {
+					return int64(-q), nil
+				}
+				return int64(q), nil
 			}
 		}
 	}
 	n := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
 	n.Mul(n, big.NewInt(c))
+	n.Abs(n)
 	n.Add(n, big.NewInt(d/2))
 	n.Quo(n, big.NewInt(d))
+	if neg {
+		n.Neg(n)
+	}
 	if !n.IsInt64() {
 		return 0, errs.Wrap(ErrOverflow, "")
 	}
 	return n.Int64(), nil
+}
+
+// abs64 returns the magnitude of v, which fits a uint64 even for MinInt64.
+func abs64(v int64) uint64 {
+	if v < 0 {
+		return -uint64(v)
+	}
+	return uint64(v)
 }
