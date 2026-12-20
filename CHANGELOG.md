@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-20
+
+Released as `v0.4.3`.
+
+### Fixed
+
+- `budget.PostgresStore.Sweep` keeps the whole hourly series again, the history `Tracker.Report` reads; v0.4.2 deleted hourly buckets older than 90 days. It still deletes window buckets that have left their window.
+
 ## [0.4.2] - 2026-12-20
 
 Released as `v0.4.2`.

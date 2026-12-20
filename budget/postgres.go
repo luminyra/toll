@@ -371,8 +371,9 @@ func (s *PostgresStore) Release(ctx context.Context, requestID string, at time.T
 
 // Sweep implements [Store.Sweep]. It expires at most 1,000 holds per call,
 // skipping holds that other transactions have locked, and deletes up to
-// 10,000 obsolete unreserved buckets per period, keeping the same buckets
-// as [MemoryStore]: 90 days of the hourly series and the active windows.
+// 10,000 unreserved buckets per window that have left it. Unlike
+// [MemoryStore] it keeps the whole hourly series, the history that
+// [Tracker.Report] reads.
 func (s *PostgresStore) Sweep(ctx context.Context, now, forgetBefore time.Time) (int, error) {
 	n := 0
 	err := s.tx(ctx, "sweep", func(tx conn) error {
@@ -416,7 +417,8 @@ WHERE state = 'open' AND expires_at < $1 ORDER BY expires_at LIMIT 1000 FOR UPDA
 	return n, nil
 }
 
-// sweepCounters deletes unreserved buckets older than [counterAge]. It
+// sweepCounters deletes unreserved window buckets older than [counterAge],
+// keeping the hourly series. It
 // finds the periods with a loose scan of the (period, bucket) index, so
 // that each delete is an index range scan.
 func sweepCounters(ctx context.Context, tx conn, now time.Time) error {
@@ -438,6 +440,9 @@ SELECT period FROM p WHERE period IS NOT NULL`, nil, func(rows *sql.Rows) error 
 		return err
 	}
 	for _, p := range periods {
+		if p == hourly {
+			continue
+		}
 		if err := tx.exec(ctx, countersTable, `DELETE FROM toll_budget_counters WHERE (subject, period, bucket) IN (
 	SELECT subject, period, bucket FROM toll_budget_counters
 	WHERE period = $1 AND bucket < $2 AND reserved = 0 LIMIT 10000)`, p, now.Add(-counterAge(p))); err != nil {

@@ -473,3 +473,31 @@ func TestPostgresStoreHook(t *testing.T) {
 		t.Errorf("nil hook: %v, hook saw %d statements", err, len(got))
 	}
 }
+
+// PostgresStore keeps the whole hourly series, the history Report reads,
+// while it deletes window buckets that left their window.
+func TestPostgresStoreKeepsHourlyHistory(t *testing.T) {
+	ctx := t.Context()
+	s, _ := fakeStore(t)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	old := now.Add(-365 * 24 * time.Hour)
+	for _, period := range []string{"hour", "day"} {
+		c := budget.Counter{Subject: "s", Period: period, Bucket: old}
+		id := "r-" + period
+		if _, _, err := s.Reserve(ctx, budget.Reservation{RequestID: id, Estimate: 1, Created: old, Expires: old, Reserve: []budget.Counter{c}, Charge: []budget.Counter{c}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Settle(ctx, id, 1, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Sweep(ctx, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if sp, _ := s.Sum(ctx, "s", "hour", old, now); sp.Spent != 1 {
+		t.Errorf("hourly history %+v", sp)
+	}
+	if sp, _ := s.Sum(ctx, "s", "day", old, now); sp.Spent != 0 {
+		t.Errorf("day bucket kept %+v", sp)
+	}
+}

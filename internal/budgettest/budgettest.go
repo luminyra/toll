@@ -303,8 +303,9 @@ func testSweep(t *testing.T, s budget.Store) {
 	}
 }
 
-// testCounters checks that Sweep deletes obsolete unreserved buckets and
-// keeps the hourly series for 90 days, active windows and reserved buckets.
+// testCounters checks that Sweep deletes unreserved buckets that left their
+// window and keeps 90 days of the hourly series, active windows and
+// reserved buckets. Whether older hourly buckets go is up to the store.
 func testCounters(t *testing.T, s budget.Store) {
 	ctx := t.Context()
 	a := unique("a")
@@ -336,7 +337,7 @@ func testCounters(t *testing.T, s budget.Store) {
 		}
 		return sp
 	}
-	if sp := span("hour", old); sp.Spent != 1 {
+	if sp := span("hour", old.Add(time.Hour)); sp.Spent != 1 {
 		t.Fatalf("hourly series %+v", sp)
 	}
 	if sp := span("day", old); sp.Spent != 1 {
