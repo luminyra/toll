@@ -13,7 +13,7 @@ import (
 	"github.com/luminyra/toll/internal/budgettest"
 )
 
-func open(t *testing.T) *budget.PostgresStore {
+func open(t testing.TB) *budget.PostgresStore {
 	t.Helper()
 	dsn := os.Getenv("POSTGRES_DSN")
 	if dsn == "" {
@@ -23,6 +23,7 @@ func open(t *testing.T) *budget.PostgresStore {
 	if err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxIdleConns(32)
 	t.Cleanup(func() { db.Close() })
 	s, err := budget.NewPostgresStore(db)
 	if err != nil {

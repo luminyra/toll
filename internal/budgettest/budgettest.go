@@ -79,12 +79,14 @@ func Run(t *testing.T, s budget.Store) {
 	t.Run("reserve and settle", func(t *testing.T) { testReserveSettle(t, s) })
 	t.Run("idempotent", func(t *testing.T) { testIdempotent(t, s) })
 	t.Run("refusal", func(t *testing.T) { testRefusal(t, s) })
+	t.Run("first refusal", func(t *testing.T) { testFirstRefusal(t, s) })
 	t.Run("huge estimate", func(t *testing.T) { testHugeEstimate(t, s) })
 	t.Run("sweep under load", func(t *testing.T) { testSweepUnderLoad(t, s) })
 	t.Run("range", func(t *testing.T) { testRange(t, s) })
 	t.Run("sweep", func(t *testing.T) { testSweep(t, s) })
 	t.Run("report", func(t *testing.T) { testReport(t, s) })
 	t.Run("concurrent", func(t *testing.T) { testConcurrent(t, s) })
+	t.Run("concurrent limits", func(t *testing.T) { testConcurrentLimits(t, s) })
 	t.Run("counters", func(t *testing.T) { testCounters(t, s) })
 }
 
@@ -225,6 +227,50 @@ func testRefusal(t *testing.T, s budget.Store) {
 	}
 	if _, refusal := reserve(t, s, res(unique("r"), 0, 10, b)); refusal == nil || refusal.Used != 10 {
 		t.Fatalf("zero estimate at the limit %+v", refusal)
+	}
+}
+
+// testFirstRefusal checks that the first check in the order of the
+// reservation that refuses is the one reported, with only its own buckets,
+// whatever the order of the subjects' names.
+func testFirstRefusal(t *testing.T, s budget.Store) {
+	a, z := unique("a"), unique("z")
+	hour := base.Add(-time.Hour)
+	for subject, amounts := range map[string][2]toll.Amount{a: {8, 0}, z: {3, 4}} {
+		for i, at := range []time.Time{hour, base} {
+			c := []budget.Counter{{Subject: subject, Period: "r2h", Bucket: at}}
+			id := unique("r")
+			reserve(t, s, budget.Reservation{RequestID: id, Estimate: amounts[i], Created: at, Expires: at, Reserve: c, Charge: c})
+			settle(t, s, id, amounts[i], at)
+		}
+	}
+	check := func(subject, period string, first time.Time, max toll.Amount) budget.Check {
+		return budget.Check{Subject: subject, Period: period, First: first, Last: base, Max: max}
+	}
+	for _, tc := range []struct {
+		name    string
+		checks  []budget.Check
+		index   int
+		used    toll.Amount
+		buckets []toll.Amount
+	}{
+		{"second limit of z before a", []budget.Check{check(z, "r2h", hour, 100), check(z, "r2h", hour, 7), check(a, "r2h", hour, 8)}, 1, 7, []toll.Amount{3, 4}},
+		{"a before z", []budget.Check{check(a, "r2h", hour, 8), check(z, "r2h", hour, 7)}, 0, 8, []toll.Amount{8}},
+		{"one bucket", []budget.Check{check(a, "r2h", base, 8), check(z, "r2h", base, 4)}, 1, 4, []toll.Amount{4}},
+		{"nothing spent", []budget.Check{check(unique("new"), "day", base, 0), check(z, "r2h", hour, 7)}, 0, 0, nil},
+	} {
+		_, refusal := reserve(t, s, budget.Reservation{RequestID: unique("r"), Estimate: 1, Created: base, Expires: base, Checks: tc.checks})
+		if refusal == nil || refusal.Check != tc.index || refusal.Used != tc.used {
+			t.Errorf("%s: refusal %+v", tc.name, refusal)
+			continue
+		}
+		var amounts []toll.Amount
+		for _, b := range refusal.Buckets {
+			amounts = append(amounts, b.Amount)
+		}
+		if !slices.Equal(amounts, tc.buckets) || !slices.IsSortedFunc(refusal.Buckets, func(x, y budget.Bucket) int { return x.Start.Compare(y.Start) }) {
+			t.Errorf("%s: buckets %+v", tc.name, refusal.Buckets)
+		}
 	}
 }
 
@@ -502,6 +548,78 @@ func testConcurrent(t *testing.T, s budget.Store) {
 	}
 	if got := sum(t, s, b, "day"); got != (budget.Spend{Subject: b, Spent: sp.Spent, Reserved: sp.Reserved}) {
 		t.Fatalf("subjects diverged: %+v vs %+v", got, sp)
+	}
+}
+
+// testConcurrentLimits reserves from many goroutines against a shared
+// subject and one of a few others, named in either order, each with a limit
+// over the day and one over two hours. All start at once and ask for more
+// than fits: exactly what fits must be granted, or the tightest limit was
+// overrun.
+func testConcurrentLimits(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	const shared, own = 60, 25
+	project := unique("m-project")
+	keys := []string{unique("a-key"), unique("k-key"), unique("z-key")}
+	var granted [3]atomic.Int64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range 24 {
+		wg.Go(func() {
+			<-start
+			for i := range 10 {
+				k := (w + i) % len(keys)
+				r := budget.Reservation{RequestID: unique("r"), Estimate: 1, Created: base, Expires: base.Add(time.Hour)}
+				add := func(subject string, max toll.Amount) {
+					r.Checks = append(r.Checks, budget.Check{Subject: subject, Period: "day", First: base, Last: base, Max: 1000},
+						budget.Check{Subject: subject, Period: "r2h", First: base.Add(-time.Hour), Last: base, Max: max})
+					r.Reserve = append(r.Reserve, budget.Counter{Subject: subject, Period: "day", Bucket: base},
+						budget.Counter{Subject: subject, Period: "r2h", Bucket: base.Add(-time.Duration(i%2) * time.Hour)})
+				}
+				if w%2 == 0 {
+					add(project, shared)
+					add(keys[k], own)
+				} else {
+					add(keys[k], own)
+					add(project, shared)
+				}
+				r.Charge = r.Reserve
+				_, refusal, err := s.Reserve(ctx, r)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if refusal != nil {
+					continue
+				}
+				granted[k].Add(1)
+				if i%3 == 0 { // settling at the estimate frees nothing
+					if _, err := s.Settle(ctx, r.RequestID, 1, base); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	used := func(subject string) int64 {
+		sp, err := s.Sum(ctx, subject, "r2h", base.Add(-time.Hour), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(sp.Spent + sp.Reserved)
+	}
+	var total int64
+	for k, key := range keys {
+		n := granted[k].Load()
+		total += n
+		if n > own || used(key) != n {
+			t.Errorf("%s: granted %d of %d, counted %d", key, n, own, used(key))
+		}
+	}
+	if total != shared || used(project) != shared {
+		t.Errorf("granted %d of %d, counted %d", total, shared, used(project))
 	}
 }
 
