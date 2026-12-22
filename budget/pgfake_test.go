@@ -321,8 +321,13 @@ func fakeStore(t *testing.T) (*budget.PostgresStore, *fakePG) {
 
 func TestPostgresStoreFakeContract(t *testing.T) {
 	s, _ := fakeStore(t)
-	if err := s.Migrate(t.Context()); err != nil {
+	if err := s.CreateTables(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if ddl := s.Schema(); len(ddl) != 5 {
+		t.Fatalf("schema %q", ddl)
+	} else if ddl[0] = ""; s.Schema()[0] == "" {
+		t.Fatal("Schema returned the store's own slice")
 	}
 	budgettest.Run(t, s)
 	budgettest.RunTrackers(t, s)
@@ -355,9 +360,9 @@ func TestPostgresStoreFailures(t *testing.T) {
 		fail string
 		call func() error
 	}{
-		{"BEGIN", func() error { return s.Migrate(ctx) }},
-		{"pg_advisory_xact_lock($1)", func() error { return s.Migrate(ctx) }},
-		{"CREATE TABLE", func() error { return s.Migrate(ctx) }},
+		{"BEGIN", func() error { return s.CreateTables(ctx) }},
+		{"pg_advisory_xact_lock($1)", func() error { return s.CreateTables(ctx) }},
+		{"CREATE TABLE", func() error { return s.CreateTables(ctx) }},
 		{"COMMIT", func() error { _, _, err := s.Reserve(ctx, res("c1", 1)); return err }},
 		{"INSERT INTO toll_budget_holds", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"SELECT state, estimate FROM", func() error { _, _, err := s.Reserve(ctx, res("open", 1)); return err }},
@@ -395,7 +400,7 @@ func TestPostgresStoreFailures(t *testing.T) {
 func TestPostgresStoreHook(t *testing.T) {
 	ctx := t.Context()
 	plain, f := fakeStore(t)
-	if err := plain.Migrate(ctx); err != nil {
+	if err := plain.CreateTables(ctx); err != nil {
 		t.Fatal(err)
 	}
 	type seen struct {

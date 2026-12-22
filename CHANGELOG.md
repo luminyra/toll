@@ -6,9 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `budget.PostgresStore.Schema` returns the statements that create the tables and indexes, for your own migrations.
+
 ### Changed
 
+- **Breaking:** `budget.PostgresStore.Migrate` is now `CreateTables`, the name that the other Luminyra libraries use. It runs the same statements under the same advisory lock; rename the call.
 - `budget.PostgresStore.Reserve` locks all its subjects in one statement and reads all its limits in another, instead of one statement for each, so it holds the locks of shared subjects for fewer round trips. Limits, lock order and the refusal it reports are unchanged. A `SQLHook` sees two statements where it saw one per subject and one per limit.
+
+### Removed
+
+- **Breaking:** `budget.Migrations`, the embedded SQL files. Use `budget.PostgresStore.Schema`.
 
 ## [0.4.6] - 2026-12-22
 

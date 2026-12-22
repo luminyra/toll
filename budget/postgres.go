@@ -3,37 +3,42 @@ package budget
 import (
 	"context"
 	"database/sql"
-	"embed"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/luminyra/errs"
 	"github.com/luminyra/toll"
 )
 
-//go:embed migrations/*.sql
-var migrationFiles embed.FS
-
-// Migrations holds the SQL files that create the [PostgresStore] tables,
-// named like "0001_toll_budget.sql". Their statements are idempotent. Run
-// them with [PostgresStore.Migrate], or copy them into your own migrations
-// (for cask, under versions of your own).
-var Migrations fs.FS = mustSub(migrationFiles, "migrations")
-
-func mustSub(f embed.FS, dir string) fs.FS {
-	sub, err := fs.Sub(f, dir)
-	if err != nil {
-		panic(err)
-	}
-	return sub
+// schema creates the tables of a [PostgresStore].
+var schema = []string{
+	`CREATE TABLE IF NOT EXISTS toll_budget_counters (
+	subject TEXT NOT NULL,
+	period TEXT NOT NULL,
+	bucket TIMESTAMPTZ NOT NULL,
+	spent BIGINT NOT NULL DEFAULT 0,
+	reserved BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (subject, period, bucket)
+)`,
+	`CREATE INDEX IF NOT EXISTS toll_budget_counters_period ON toll_budget_counters (period, bucket)`,
+	`CREATE TABLE IF NOT EXISTS toll_budget_holds (
+	request_id TEXT PRIMARY KEY,
+	state TEXT NOT NULL,
+	estimate BIGINT NOT NULL,
+	reserve JSONB NOT NULL,
+	charge JSONB NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL,
+	expires_at TIMESTAMPTZ NOT NULL,
+	finished_at TIMESTAMPTZ
+)`,
+	`CREATE INDEX IF NOT EXISTS toll_budget_holds_open ON toll_budget_holds (expires_at) WHERE state = 'open'`,
+	`CREATE INDEX IF NOT EXISTS toll_budget_holds_ended ON toll_budget_holds (finished_at) WHERE state <> 'open'`,
 }
 
-// migrateLock is the advisory lock key that serializes Migrate calls.
-const migrateLock = 0x746f6c6c62756467 // "tollbudg"
+// schemaLock is the advisory lock key that serializes CreateTables calls.
+const schemaLock = 0x746f6c6c62756467 // "tollbudg"
 
 // PostgresStore is a [Store] in two PostgreSQL tables, reached through
 // database/sql with any driver, such as pgx:
@@ -148,7 +153,8 @@ func (c conn) rows(ctx context.Context, table, query string, args []any, scan fu
 }
 
 // NewPostgresStore returns a store on db. Create its tables with
-// [PostgresStore.Migrate] or from [Migrations].
+// [PostgresStore.CreateTables], or add [PostgresStore.Schema] to your
+// migrations.
 func NewPostgresStore(db *sql.DB) (*PostgresStore, error) {
 	if db == nil {
 		return nil, errs.Wrap(ErrInvalid, "budget: nil database")
@@ -156,44 +162,25 @@ func NewPostgresStore(db *sql.DB) (*PostgresStore, error) {
 	return &PostgresStore{db: db}, nil
 }
 
-// Migrate runs the files of [Migrations] in one transaction under an
-// advisory lock, so that processes starting together do not race.
-func (s *PostgresStore) Migrate(ctx context.Context) error {
-	return s.tx(ctx, "migrate", func(tx conn) error {
-		if err := tx.exec(ctx, "", `SELECT pg_advisory_xact_lock($1)`, int64(migrateLock)); err != nil {
+// Schema returns the idempotent DDL of the store's tables and indexes, one
+// statement per element.
+func (s *PostgresStore) Schema() []string { return slices.Clone(schema) }
+
+// CreateTables runs the statements of [PostgresStore.Schema] in one
+// transaction under an advisory lock, so that processes starting together
+// do not race.
+func (s *PostgresStore) CreateTables(ctx context.Context) error {
+	return s.tx(ctx, "create tables", func(tx conn) error {
+		if err := tx.exec(ctx, "", `SELECT pg_advisory_xact_lock($1)`, int64(schemaLock)); err != nil {
 			return err
 		}
-		names, err := fs.Glob(Migrations, "*.sql")
-		if err != nil {
-			return err
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			data, err := fs.ReadFile(Migrations, name)
-			if err != nil {
+		for _, stmt := range schema {
+			if err := tx.exec(ctx, "", stmt); err != nil {
 				return err
-			}
-			for stmt := range strings.SplitSeq(string(data), ";") {
-				if strings.TrimSpace(stripComments(stmt)) == "" {
-					continue
-				}
-				if err := tx.exec(ctx, "", stmt); err != nil {
-					return errs.Wrap(err, name)
-				}
 			}
 		}
 		return nil
 	})
-}
-
-func stripComments(s string) string {
-	var b strings.Builder
-	for line := range strings.Lines(s) {
-		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			b.WriteString(line)
-		}
-	}
-	return b.String()
 }
 
 // tx runs fn in a transaction. The context passed to the hook for begin,

@@ -30,7 +30,7 @@ func open(t testing.TB) *budget.PostgresStore {
 		t.Fatal(err)
 	}
 	for range 2 { // idempotent
-		if err := s.Migrate(t.Context()); err != nil {
+		if err := s.CreateTables(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
