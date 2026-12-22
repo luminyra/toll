@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `budget.PostgresStore.Reserve` locks all its subjects in one statement and reads all its limits in another, instead of one statement for each, so it holds the locks of shared subjects for fewer round trips. Limits, lock order and the refusal it reports are unchanged. A `SQLHook` sees two statements where it saw one per subject and one per limit.
+
 ## [0.4.6] - 2026-12-22
 
 Released as `v0.4.6`.

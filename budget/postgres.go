@@ -261,26 +261,11 @@ VALUES ($1, 'open', $2, $3::jsonb, $4::jsonb, $5, $6) ON CONFLICT (request_id) D
 			return err
 		}
 		result = ReserveResult{State: Open, Created: true, Estimate: r.Estimate}
-		var subjects []string
-		for _, c := range r.Checks {
-			subjects = append(subjects, c.Subject)
+		if refusal, err = check(ctx, tx, r); err != nil {
+			return err
 		}
-		slices.Sort(subjects)
-		for _, subject := range slices.Compact(subjects) {
-			if err := tx.exec(ctx, "", `SELECT pg_advisory_xact_lock(hashtextextended($1, 7420))`, subject); err != nil {
-				return err
-			}
-		}
-		for i, c := range r.Checks {
-			ref, err := s.check(ctx, tx, c)
-			if err != nil {
-				return err
-			}
-			if refused(ref.Used, r.Estimate, c.Max) {
-				ref.Check = i
-				refusal = ref
-				return errRefused
-			}
+		if refusal != nil {
+			return errRefused
 		}
 		if r.Estimate == 0 || len(r.Reserve) == 0 {
 			return nil
@@ -299,23 +284,70 @@ ON CONFLICT (subject, period, bucket) DO UPDATE SET reserved = c.reserved + EXCL
 	return result, nil, nil
 }
 
-func (s *PostgresStore) check(ctx context.Context, tx conn, c Check) (*Refusal, error) {
-	ref := &Refusal{}
-	err := tx.rows(ctx, countersTable, `SELECT bucket, spent + reserved FROM toll_budget_counters
-WHERE subject = $1 AND period = $2 AND bucket BETWEEN $3 AND $4 AND spent + reserved <> 0 ORDER BY bucket`,
-		[]any{c.Subject, c.Period, c.First, c.Last}, func(rows *sql.Rows) error {
-			var b Bucket
-			if err := rows.Scan(&b.Start, &b.Amount); err != nil {
-				return err
-			}
-			ref.Used += b.Amount
-			ref.Buckets = append(ref.Buckets, b)
-			return nil
-		})
+type jsonCheck struct {
+	N     int       `json:"n"` // index in Reservation.Checks
+	S     string    `json:"s"`
+	P     string    `json:"p"`
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// check locks the subjects of r's checks and returns the first check that
+// refuses the estimate, or nil. Locking and reading are two statements: in
+// READ COMMITTED a statement sees what was committed when it began, so one
+// that also waited for the locks would miss what their holders reserved.
+func check(ctx context.Context, tx conn, r Reservation) (*Refusal, error) {
+	if len(r.Checks) == 0 {
+		return nil, nil
+	}
+	subjects := make([]string, len(r.Checks))
+	checks := make([]jsonCheck, len(r.Checks))
+	for i, c := range r.Checks {
+		subjects[i] = c.Subject
+		checks[i] = jsonCheck{i, c.Subject, c.Period, c.First.UTC(), c.Last.UTC()}
+	}
+	slices.Sort(subjects)
+	lock, err := json.Marshal(slices.Compact(subjects))
 	if err != nil {
 		return nil, err
 	}
-	return ref, nil
+	read, err := json.Marshal(checks)
+	if err != nil {
+		return nil, err
+	}
+	// The subquery's order is the order of the locks.
+	if err := tx.exec(ctx, "", `SELECT pg_advisory_xact_lock(hashtextextended(x.subject, 7420)) FROM (
+	SELECT subject FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY AS a(subject, n) ORDER BY n) AS x`, string(lock)); err != nil {
+		return nil, err
+	}
+	// OFFSET 0 keeps the subquery apart, so that each check is a range scan of
+	// the primary key and never a join with the whole table.
+	refs := make([]Refusal, len(r.Checks))
+	err = tx.rows(ctx, countersTable, `SELECT x.n, c.bucket, c.amount
+FROM jsonb_to_recordset($1::jsonb) AS x(n int, s text, p text, first timestamptz, last timestamptz)
+CROSS JOIN LATERAL (
+	SELECT bucket, spent + reserved AS amount FROM toll_budget_counters
+	WHERE subject = x.s AND period = x.p AND bucket BETWEEN x.first AND x.last AND spent + reserved <> 0 OFFSET 0
+) AS c ORDER BY x.n, c.bucket`, []any{string(read)}, func(rows *sql.Rows) error {
+		var n int
+		var b Bucket
+		if err := rows.Scan(&n, &b.Start, &b.Amount); err != nil {
+			return err
+		}
+		refs[n].Used += b.Amount
+		refs[n].Buckets = append(refs[n].Buckets, b)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, c := range r.Checks {
+		if refused(refs[i].Used, r.Estimate, c.Max) {
+			refs[i].Check = i
+			return &refs[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // end ends a hold: an open one gives back its estimate; with charge, the

@@ -153,15 +153,25 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 	case strings.HasPrefix(q, "SELECT state, estimate FROM"):
 		h := f.holds[arg[string](args, 0)]
 		return rows([][]driver.Value{{h.state, h.estimate}}, "state", "estimate"), nil
-	case strings.HasPrefix(q, "SELECT bucket, spent + reserved"):
+	case strings.HasPrefix(q, "SELECT x.n, c.bucket"):
+		var checks []struct {
+			N           int64
+			S, P        string
+			First, Last time.Time
+		}
+		if err := json.Unmarshal([]byte(arg[string](args, 0)), &checks); err != nil {
+			return nil, err
+		}
 		var out [][]driver.Value
-		for _, k := range f.sortedKeys() {
-			v := f.counters[k]
-			if k.subject == arg[string](args, 0) && k.period == arg[string](args, 1) && f.inRange(k, args[2:]) && v.spent+v.reserved != 0 {
-				out = append(out, []driver.Value{time.Unix(0, k.bucket), v.spent + v.reserved})
+		for _, c := range checks {
+			for _, k := range f.sortedKeys() {
+				v := f.counters[k]
+				if k.subject == c.S && k.period == c.P && k.bucket >= c.First.UnixNano() && k.bucket <= c.Last.UnixNano() && v.spent+v.reserved != 0 {
+					out = append(out, []driver.Value{c.N, time.Unix(0, k.bucket), v.spent + v.reserved})
+				}
 			}
 		}
-		return rows(out, "bucket", "amount"), nil
+		return rows(out, "n", "bucket", "amount"), nil
 	case strings.HasPrefix(q, "INSERT INTO toll_budget_counters"):
 		for _, c := range counters(arg[string](args, 0)) {
 			v := f.counters[c.key()]
@@ -352,7 +362,7 @@ func TestPostgresStoreFailures(t *testing.T) {
 		{"INSERT INTO toll_budget_holds", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"SELECT state, estimate FROM", func() error { _, _, err := s.Reserve(ctx, res("open", 1)); return err }},
 		{"hashtextextended", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
-		{"SELECT bucket", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
+		{"SELECT x.n", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"INSERT INTO toll_budget_counters", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"SELECT state, estimate", func() error { _, err := s.Settle(ctx, "open", 1, at); return err }},
 		{"INSERT INTO toll_budget_counters", func() error { _, err := s.Release(ctx, "open", at); return err }},
@@ -415,7 +425,7 @@ func TestPostgresStoreHook(t *testing.T) {
 		{"begin", "", ""},
 		{"query", "toll_budget_holds", "INSERT INTO toll_budget_holds"},
 		{"exec", "", "SELECT pg_advisory_xact_lock"},
-		{"query", "toll_budget_counters", "SELECT bucket"},
+		{"query", "toll_budget_counters", "SELECT x.n"},
 		{"exec", "toll_budget_counters", "INSERT INTO toll_budget_counters"},
 		{"commit", "", ""},
 	}
