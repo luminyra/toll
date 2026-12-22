@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-22
+
+Released as `v0.4.5`.
+
+### Fixed
+
+- `budget`: an estimate so large that it overflows together with what a window has used is refused. It passed every limit of a `MemoryStore`, and left its counters negative.
+- `budget.PostgresStore`: Sweep, Settle, Release and Reserve no longer deadlock when holds expire while requests sharing their subjects run; a settlement that lost the deadlock did not count its cost. Each statement now locks counters in one order, and Sweep expires every hold in a transaction of its own. When Sweep fails part way, the holds it expired stay expired and are counted in its result.
+
 ## [0.4.4] - 2026-12-21
 
 Released as `v0.4.4`.

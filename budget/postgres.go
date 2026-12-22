@@ -287,6 +287,7 @@ VALUES ($1, 'open', $2, $3::jsonb, $4::jsonb, $5, $6) ON CONFLICT (request_id) D
 		}
 		return tx.exec(ctx, countersTable, `INSERT INTO toll_budget_counters AS c (subject, period, bucket, reserved)
 SELECT x.s, x.p, x.b, $2 FROM jsonb_to_recordset($1::jsonb) AS x(s text, p text, b timestamptz)
+ORDER BY x.s COLLATE "C", x.p COLLATE "C", x.b
 ON CONFLICT (subject, period, bucket) DO UPDATE SET reserved = c.reserved + EXCLUDED.reserved`, reserve, r.Estimate)
 	})
 	if refusal != nil {
@@ -336,27 +337,67 @@ func (s *PostgresStore) end(ctx context.Context, op, requestID string, to State,
 		if state != Open && state != Expired {
 			return nil
 		}
-		if state == Open && estimate != 0 {
-			if err := giveBack(ctx, tx, reserve, estimate); err != nil {
-				return err
-			}
+		if state == Expired {
+			estimate = 0 // given back already
 		}
-		if to == Settled && actual != 0 {
-			if err := tx.exec(ctx, countersTable, `INSERT INTO toll_budget_counters AS c (subject, period, bucket, spent)
-SELECT x.s, x.p, x.b, $2 FROM jsonb_to_recordset($1::jsonb) AS x(s text, p text, b timestamptz)
-ON CONFLICT (subject, period, bucket) DO UPDATE SET spent = c.spent + EXCLUDED.spent`, charge, actual); err != nil {
-				return err
-			}
+		if to != Settled {
+			actual = 0
+		}
+		if err := adjust(ctx, tx, reserve, estimate, charge, actual); err != nil {
+			return err
 		}
 		return tx.exec(ctx, holdsTable, `UPDATE toll_budget_holds SET state = $2, finished_at = $3 WHERE request_id = $1`, requestID, to, at)
 	})
 	return found, err
 }
 
-func giveBack(ctx context.Context, tx conn, reserve string, estimate toll.Amount) error {
-	return tx.exec(ctx, countersTable, `UPDATE toll_budget_counters AS c SET reserved = c.reserved - $2
-FROM jsonb_to_recordset($1::jsonb) AS x(s text, p text, b timestamptz)
-WHERE c.subject = x.s AND c.period = x.p AND c.bucket = x.b`, reserve, estimate)
+// adjust takes estimate off the reserved amount of the reserve counters and
+// adds actual to the spent amount of the charge counters. It is one
+// statement that locks the rows in the order of their key, as Reserve does:
+// transactions that share counters wait for each other and never deadlock.
+func adjust(ctx context.Context, tx conn, reserve string, estimate toll.Amount, charge string, actual toll.Amount) error {
+	type change struct {
+		jsonCounter
+		Spent    int64 `json:"spent"` // nano-dollars, as the columns hold
+		Returned int64 `json:"returned"`
+	}
+	var changes []change
+	add := func(encoded string, spent, returned toll.Amount) error {
+		if spent == 0 && returned == 0 {
+			return nil
+		}
+		var counters []jsonCounter
+		if err := json.Unmarshal([]byte(encoded), &counters); err != nil {
+			return err
+		}
+		for _, c := range counters {
+			i := slices.IndexFunc(changes, func(o change) bool { return o.S == c.S && o.P == c.P && o.B.Equal(c.B) })
+			if i < 0 {
+				i = len(changes)
+				changes = append(changes, change{jsonCounter: c})
+			}
+			changes[i].Spent += int64(spent)
+			changes[i].Returned += int64(returned)
+		}
+		return nil
+	}
+	if err := errors.Join(add(reserve, 0, estimate), add(charge, actual, 0)); err != nil {
+		return err
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	// A counter deleted meanwhile has nothing reserved to give back.
+	return tx.exec(ctx, countersTable, `INSERT INTO toll_budget_counters AS c (subject, period, bucket, spent)
+SELECT x.s, x.p, x.b, x.spent FROM jsonb_to_recordset($1::jsonb) AS x(s text, p text, b timestamptz, spent bigint)
+ORDER BY x.s COLLATE "C", x.p COLLATE "C", x.b
+ON CONFLICT (subject, period, bucket) DO UPDATE SET spent = c.spent + EXCLUDED.spent, reserved = c.reserved - (
+	SELECT y.returned FROM jsonb_to_recordset($1::jsonb) AS y(s text, p text, b timestamptz, returned bigint)
+	WHERE y.s = c.subject AND y.p = c.period AND y.b = c.bucket)`, string(b))
 }
 
 // Settle implements [Store.Settle].
@@ -370,57 +411,72 @@ func (s *PostgresStore) Release(ctx context.Context, requestID string, at time.T
 }
 
 // Sweep implements [Store.Sweep]. It expires at most 1,000 holds per call,
+// each in a transaction of its own so that requests wait for one at most,
 // skipping holds that other transactions have locked, and deletes up to
 // 10,000 unreserved buckets per window that have left it. Unlike
 // [MemoryStore] it keeps the whole hourly series, the history that
 // [Tracker.Report] reads.
 func (s *PostgresStore) Sweep(ctx context.Context, now, forgetBefore time.Time) (int, error) {
-	n := 0
-	err := s.tx(ctx, "sweep", func(tx conn) error {
-		type expired struct {
-			id       string
-			estimate toll.Amount
-			reserve  string
-		}
-		var list []expired
-		err := tx.rows(ctx, holdsTable, `SELECT request_id, estimate, reserve FROM toll_budget_holds
-WHERE state = 'open' AND expires_at < $1 ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED`, []any{now}, func(rows *sql.Rows) error {
-			var e expired
-			if err := rows.Scan(&e.id, &e.estimate, &e.reserve); err != nil {
-				return err
-			}
-			list = append(list, e)
-			return nil
-		})
-		if err != nil {
+	var ids []string
+	err := conn{s.db, s.hook}.rows(ctx, holdsTable, `SELECT request_id FROM toll_budget_holds
+WHERE state = 'open' AND expires_at < $1 ORDER BY expires_at LIMIT 1000`, []any{now}, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		for _, e := range list {
-			if e.estimate != 0 {
-				if err := giveBack(ctx, tx, e.reserve, e.estimate); err != nil {
-					return err
-				}
-			}
-			if err := tx.exec(ctx, holdsTable, `UPDATE toll_budget_holds SET state = 'expired', finished_at = $2 WHERE request_id = $1`, e.id, now); err != nil {
-				return err
-			}
+		ids = append(ids, id)
+		return nil
+	})
+	if err != nil {
+		return 0, errs.Wrap(err, "budget: sweep")
+	}
+	n := 0
+	for _, id := range ids {
+		expired, err := s.expire(ctx, id, now)
+		if err != nil {
+			return n, err
+		}
+		if expired {
 			n++
 		}
-		if err := tx.exec(ctx, holdsTable, `DELETE FROM toll_budget_holds WHERE state <> 'open' AND finished_at < $1`, forgetBefore); err != nil {
+	}
+	return n, s.tx(ctx, "sweep", func(tx conn) error {
+		if err := tx.exec(ctx, holdsTable, `DELETE FROM toll_budget_holds WHERE request_id IN (
+	SELECT request_id FROM toll_budget_holds WHERE state <> 'open' AND finished_at < $1 FOR UPDATE SKIP LOCKED)`, forgetBefore); err != nil {
 			return err
 		}
 		return sweepCounters(ctx, tx, now)
 	})
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+}
+
+// expire ends an open hold whose time is up and gives back its estimate. It
+// reports false when the hold has ended or another transaction has it.
+func (s *PostgresStore) expire(ctx context.Context, requestID string, now time.Time) (expired bool, err error) {
+	err = s.tx(ctx, "sweep", func(tx conn) error {
+		var estimate toll.Amount
+		var reserve string
+		err := tx.row(ctx, holdsTable, `SELECT estimate, reserve FROM toll_budget_holds
+WHERE request_id = $1 AND state = 'open' FOR UPDATE SKIP LOCKED`, []any{requestID}, &estimate, &reserve)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := adjust(ctx, tx, reserve, estimate, "", 0); err != nil {
+			return err
+		}
+		expired = true
+		return tx.exec(ctx, holdsTable, `UPDATE toll_budget_holds SET state = 'expired', finished_at = $2 WHERE request_id = $1`, requestID, now)
+	})
+	return expired && err == nil, err
 }
 
 // sweepCounters deletes unreserved window buckets older than [counterAge],
 // keeping the hourly series. It
 // finds the periods with a loose scan of the (period, bucket) index, so
-// that each delete is an index range scan.
+// that each delete is an index range scan, and skips rows that are locked
+// rather than wait for them while it holds others.
 func sweepCounters(ctx context.Context, tx conn, now time.Time) error {
 	var periods []string
 	err := tx.rows(ctx, countersTable, `WITH RECURSIVE p AS (
@@ -445,7 +501,7 @@ SELECT period FROM p WHERE period IS NOT NULL`, nil, func(rows *sql.Rows) error 
 		}
 		if err := tx.exec(ctx, countersTable, `DELETE FROM toll_budget_counters WHERE (subject, period, bucket) IN (
 	SELECT subject, period, bucket FROM toll_budget_counters
-	WHERE period = $1 AND bucket < $2 AND reserved = 0 LIMIT 10000)`, p, now.Add(-counterAge(p))); err != nil {
+	WHERE period = $1 AND bucket < $2 AND reserved = 0 LIMIT 10000 FOR UPDATE SKIP LOCKED)`, p, now.Add(-counterAge(p))); err != nil {
 			return err
 		}
 	}

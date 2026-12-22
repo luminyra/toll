@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,6 +79,8 @@ func Run(t *testing.T, s budget.Store) {
 	t.Run("reserve and settle", func(t *testing.T) { testReserveSettle(t, s) })
 	t.Run("idempotent", func(t *testing.T) { testIdempotent(t, s) })
 	t.Run("refusal", func(t *testing.T) { testRefusal(t, s) })
+	t.Run("huge estimate", func(t *testing.T) { testHugeEstimate(t, s) })
+	t.Run("sweep under load", func(t *testing.T) { testSweepUnderLoad(t, s) })
 	t.Run("range", func(t *testing.T) { testRange(t, s) })
 	t.Run("sweep", func(t *testing.T) { testSweep(t, s) })
 	t.Run("report", func(t *testing.T) { testReport(t, s) })
@@ -221,6 +225,86 @@ func testRefusal(t *testing.T, s budget.Store) {
 	}
 	if _, refusal := reserve(t, s, res(unique("r"), 0, 10, b)); refusal == nil || refusal.Used != 10 {
 		t.Fatalf("zero estimate at the limit %+v", refusal)
+	}
+}
+
+// testHugeEstimate checks that an estimate that overflows together with what
+// is used is refused, not let through.
+func testHugeEstimate(t *testing.T, s budget.Store) {
+	a := unique("a")
+	reserve(t, s, res(unique("r"), 1, 10, a))
+	for _, estimate := range []toll.Amount{math.MaxInt64, math.MaxInt64 - 1} {
+		if _, refusal := reserve(t, s, res(unique("r"), estimate, 10, a)); refusal == nil || refusal.Used != 1 {
+			t.Errorf("estimate %d: refusal %+v", estimate, refusal)
+		}
+	}
+	if sp := sum(t, s, a, "day"); sp.Reserved != 1 {
+		t.Errorf("reserved %+v", sp)
+	}
+}
+
+// testSweepUnderLoad expires holds while requests that share their subjects,
+// in any order, reserve and settle: nothing may fail, and every settled cost
+// must count once.
+func testSweepUnderLoad(t *testing.T, s budget.Store) {
+	ctx := t.Context()
+	var subjects []string
+	for i := range 8 {
+		subjects = append(subjects, unique(fmt.Sprint("s", i)))
+	}
+	var spent [8]atomic.Int64
+	var wg sync.WaitGroup
+	for w := range 12 {
+		wg.Go(func() {
+			for i := range 25 {
+				var names []string
+				var picked []int
+				for j := range 4 {
+					k := (w*(j+1) + i*(2*j+1)) % len(subjects)
+					if !slices.Contains(picked, k) {
+						picked = append(picked, k)
+						names = append(names, subjects[k])
+					}
+				}
+				r := res(unique("r"), toll.Amount(i%3), 1_000_000, names...)
+				r.Expires = base.Add(-time.Second) // swept at once
+				if _, _, err := s.Reserve(ctx, r); err != nil {
+					t.Error("reserve", err)
+					continue
+				}
+				if _, err := s.Settle(ctx, r.RequestID, 7, base); err != nil {
+					t.Error("settle", err)
+					continue
+				}
+				for _, k := range picked {
+					spent[k].Add(7)
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	var sweeps sync.WaitGroup
+	for range 2 {
+		sweeps.Go(func() {
+			for {
+				if _, err := s.Sweep(ctx, base, base.Add(-1000*time.Hour)); err != nil {
+					t.Error("sweep", err)
+				}
+				select {
+				case <-done:
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(done)
+	sweeps.Wait()
+	for i, subject := range subjects {
+		if sp := sum(t, s, subject, "day"); int64(sp.Spent) != spent[i].Load() || sp.Reserved != 0 {
+			t.Errorf("%s: %+v, want %d spent", subject, sp, spent[i].Load())
+		}
 	}
 }
 

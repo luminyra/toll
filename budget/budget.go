@@ -271,7 +271,7 @@ func (t *Tracker) exceeded(r Reservation, budgets []Budget, refusal *Refusal, es
 	ref := refs[refusal.Check]
 	e := &Exceeded{Subject: ref.subject, Limit: ref.limit, Used: refusal.Used, Estimate: estimate}
 	fits := func(used toll.Amount) bool {
-		return used+estimate <= ref.limit.Max && (estimate > 0 || used < ref.limit.Max)
+		return !refused(used, estimate, ref.limit.Max)
 	}
 	// The request fits once the oldest buckets have left enough room.
 	left := refusal.Used

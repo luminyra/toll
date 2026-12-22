@@ -88,8 +88,9 @@ func (m *MemoryStore) Reserve(ctx context.Context, r Reservation) (ReserveResult
 }
 
 // refused reports whether a check with used of max refuses estimate.
+// It subtracts, since used and estimate can add up to more than an Amount.
 func refused(used, estimate, max toll.Amount) bool {
-	return used+estimate > max || estimate == 0 && used >= max
+	return used > max || estimate > max-used || estimate == 0 && used == max
 }
 
 // Settle implements [Store.Settle].

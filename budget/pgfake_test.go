@@ -163,15 +163,14 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 		}
 		return rows(out, "bucket", "amount"), nil
 	case strings.HasPrefix(q, "INSERT INTO toll_budget_counters"):
-		spent := strings.Contains(q, "spent)")
-		for _, k := range keys(arg[string](args, 0)) {
-			v := f.counters[k]
-			if spent {
-				v.spent += arg[int64](args, 1)
-			} else {
+		for _, c := range counters(arg[string](args, 0)) {
+			v := f.counters[c.key()]
+			v.spent += c.Spent
+			v.reserved -= c.Returned
+			if len(args) > 1 {
 				v.reserved += arg[int64](args, 1)
 			}
-			f.counters[k] = v
+			f.counters[c.key()] = v
 		}
 		return rows(nil), nil
 	case strings.HasPrefix(q, "SELECT state, estimate, reserve, charge"):
@@ -180,14 +179,6 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 			return rows(nil), nil
 		}
 		return rows([][]driver.Value{{h.state, h.estimate, h.reserve, h.charge}}, "state", "estimate", "reserve", "charge"), nil
-	case strings.HasPrefix(q, "UPDATE toll_budget_counters"):
-		for _, k := range keys(arg[string](args, 0)) {
-			if v, ok := f.counters[k]; ok {
-				v.reserved -= arg[int64](args, 1)
-				f.counters[k] = v
-			}
-		}
-		return rows(nil), nil
 	case strings.HasPrefix(q, "UPDATE toll_budget_holds SET state = 'expired'"):
 		h := f.holds[arg[string](args, 0)]
 		h.state, h.finished, h.hasFinished = "expired", arg[time.Time](args, 1), true
@@ -198,15 +189,21 @@ func (f *fakePG) run(q string, args []driver.NamedValue) (driver.Rows, error) {
 		h.state, h.finished, h.hasFinished = arg[string](args, 1), arg[time.Time](args, 2), true
 		f.holds[arg[string](args, 0)] = h
 		return rows(nil), nil
-	case strings.HasPrefix(q, "SELECT request_id, estimate, reserve"):
+	case strings.HasPrefix(q, "SELECT request_id FROM"):
 		var out [][]driver.Value
 		for _, id := range slices.Sorted(maps.Keys(f.holds)) {
 			h := f.holds[id]
 			if h.state == "open" && h.expires.Before(arg[time.Time](args, 0)) {
-				out = append(out, []driver.Value{id, h.estimate, h.reserve})
+				out = append(out, []driver.Value{id})
 			}
 		}
-		return rows(out, "request_id", "estimate", "reserve"), nil
+		return rows(out, "request_id"), nil
+	case strings.HasPrefix(q, "SELECT estimate, reserve"):
+		h, ok := f.holds[arg[string](args, 0)]
+		if !ok || h.state != "open" {
+			return rows(nil), nil
+		}
+		return rows([][]driver.Value{{h.estimate, h.reserve}}, "estimate", "reserve"), nil
 	case strings.HasPrefix(q, "DELETE FROM toll_budget_holds"):
 		for id, h := range f.holds {
 			if h.state != "open" && h.hasFinished && h.finished.Before(arg[time.Time](args, 0)) {
@@ -267,18 +264,19 @@ func (f *fakePG) sortedKeys() []fakeKey {
 	return ks
 }
 
-func keys(js string) []fakeKey {
-	var list []struct {
-		S string    `json:"s"`
-		P string    `json:"p"`
-		B time.Time `json:"b"`
-	}
+type fakeChange struct {
+	S        string    `json:"s"`
+	P        string    `json:"p"`
+	B        time.Time `json:"b"`
+	Spent    int64     `json:"spent"`
+	Returned int64     `json:"returned"`
+}
+
+func (c fakeChange) key() fakeKey { return fakeKey{c.S, c.P, c.B.UnixNano()} }
+
+func counters(js string) (list []fakeChange) {
 	_ = json.Unmarshal([]byte(js), &list)
-	out := make([]fakeKey, len(list))
-	for i, c := range list {
-		out[i] = fakeKey{c.S, c.P, c.B.UnixNano()}
-	}
-	return out
+	return list
 }
 
 type fakeRows struct {
@@ -357,11 +355,12 @@ func TestPostgresStoreFailures(t *testing.T) {
 		{"SELECT bucket", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"INSERT INTO toll_budget_counters", func() error { _, _, err := s.Reserve(ctx, res("x", 1)); return err }},
 		{"SELECT state, estimate", func() error { _, err := s.Settle(ctx, "open", 1, at); return err }},
-		{"UPDATE toll_budget_counters", func() error { _, err := s.Release(ctx, "open", at); return err }},
+		{"INSERT INTO toll_budget_counters", func() error { _, err := s.Release(ctx, "open", at); return err }},
 		{"INSERT INTO toll_budget_counters", func() error { _, err := s.Settle(ctx, "open", 1, at); return err }},
 		{"UPDATE toll_budget_holds SET state = $2", func() error { _, err := s.Release(ctx, "open", at); return err }},
 		{"SELECT request_id", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
-		{"UPDATE toll_budget_counters", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
+		{"SELECT estimate, reserve", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
+		{"INSERT INTO toll_budget_counters", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"SET state = 'expired'", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"DELETE FROM", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
 		{"WITH RECURSIVE", func() error { _, err := s.Sweep(ctx, at.Add(time.Hour), at); return err }},
