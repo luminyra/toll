@@ -23,8 +23,8 @@ type Meter string
 const (
 	InputTokens        Meter = "input_tokens"          // prompt tokens, excluding cache reads and writes
 	CacheReadTokens    Meter = "cache_read_tokens"     // prompt tokens read from a cache
-	CacheWrite5mTokens Meter = "cache_write_5m_tokens" // prompt tokens written to a cache kept for about five minutes
-	CacheWrite1hTokens Meter = "cache_write_1h_tokens" // prompt tokens written to a cache kept for about an hour
+	CacheWrite5mTokens Meter = "cache_write_5m_tokens" // prompt tokens written to a cache for its short lifetime: 5 minutes at Anthropic, 30 at OpenAI
+	CacheWrite1hTokens Meter = "cache_write_1h_tokens" // prompt tokens written to a cache for its long lifetime: an hour at Anthropic, 12 at OpenAI
 	OutputTokens       Meter = "output_tokens"         // generated tokens, including reasoning
 	ReasoningTokens    Meter = "reasoning_tokens"      // the reasoning part of OutputTokens
 	AudioInputTokens   Meter = "audio_input_tokens"    // audio prompt tokens, excluded from InputTokens

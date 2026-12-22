@@ -56,9 +56,9 @@ Fill a `Usage` so that no token appears in two meters:
 
 | Meter | Holds | OpenAI usage | Anthropic usage |
 | --- | --- | --- | --- |
-| `InputTokens` | prompt tokens not read from or written to a cache | `prompt_tokens − cached_tokens` | `input_tokens` |
+| `InputTokens` | prompt tokens not read from or written to a cache | `prompt_tokens − cached_tokens − cache_write_tokens` | `input_tokens` |
 | `CacheReadTokens` | prompt tokens read from a cache | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` |
-| `CacheWrite5mTokens`, `CacheWrite1hTokens` | prompt tokens written to a cache | — | `cache_creation.ephemeral_5m_input_tokens`, `…_1h_…` |
+| `CacheWrite5mTokens`, `CacheWrite1hTokens` | prompt tokens written to a cache for its short and its long lifetime | `input_tokens_details.cache_write_tokens_details.ttl_30m_tokens`, `ttl_12h_tokens` | `cache_creation.ephemeral_5m_input_tokens`, `…_1h_…` |
 | `OutputTokens` | generated tokens, reasoning included | `completion_tokens` | `output_tokens` |
 | `ReasoningTokens` | the reasoning part of `OutputTokens` | `completion_tokens_details.reasoning_tokens` | — |
 

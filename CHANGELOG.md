@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-22
+
+Released as `v0.4.6`.
+
+### Fixed
+
+- `ImportLiteLLM` imports the price of OpenAI's 12-hour cache writes (`cache_creation_input_token_cost_above_12hr`) as `CacheWrite1hTokens`, the meter of a provider's long cache lifetime, with its long-context and service tier rates.
+
 ## [0.4.5] - 2026-12-22
 
 Released as `v0.4.5`.

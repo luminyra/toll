@@ -640,3 +640,17 @@ func TestImportLiteLLMLenient(t *testing.T) {
 		t.Fatalf("rates %+v", r)
 	}
 }
+
+// OpenAI's 12-hour cache writes fill the meter of the long lifetime.
+func TestImportLiteLLMLongCacheWrites(t *testing.T) {
+	entries, _, err := toll.ImportLiteLLM(strings.NewReader(`{"gpt-6.2-sol":{"litellm_provider":"openai","input_cost_per_token":2e-06,"cache_creation_input_token_cost":2.5e-06,
+		"cache_creation_input_token_cost_above_12hr":5e-06,"cache_creation_input_token_cost_above_12hr_above_272k_tokens":1e-05,"cache_creation_input_token_cost_above_12hr_priority":1e-05}}`))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("%v %v", entries, err)
+	}
+	p := entries[0].Price
+	if p.Rates[toll.CacheWrite1hTokens] != 5*toll.DollarPerMillion || len(p.Tiers) != 1 || p.Tiers[0].Rates[toll.CacheWrite1hTokens] != 10*toll.DollarPerMillion ||
+		p.ServiceTiers["priority"].Rates[toll.CacheWrite1hTokens] != 10*toll.DollarPerMillion {
+		t.Errorf("price %+v", p)
+	}
+}
