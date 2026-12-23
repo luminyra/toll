@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+Released as `v0.5.0`.
+
 ### Added
 
 - `budget.PostgresStore.Schema` returns the statements that create the tables and indexes, for your own migrations.
